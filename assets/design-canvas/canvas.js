@@ -1502,6 +1502,9 @@
 		if (focused) pins.find((pin) => pin.dataset.id === focused)?.focus();
 	}
 
+	const busyFeedback = new Set();
+	let commentsRequest = 0;
+
 	function renderList() {
 		const open = state.comments.filter((comment) => comment.status === "open");
 		const resolved = state.comments.filter((comment) => comment.status === "resolved");
@@ -1511,7 +1514,8 @@
 		els.filterResolved.setAttribute("aria-pressed", String(state.filter === "resolved"));
 		const unsent = open.filter((comment) => comment.sentAt === null).length;
 		els.sendAll.textContent = `Send feedback (${unsent})`;
-		els.sendAll.disabled = unsent === 0;
+		const busy = busyFeedback.has(commentsPath());
+		els.sendAll.disabled = busy || unsent === 0;
 		const shown = state.filter === "open" ? open : resolved;
 		els.panelEmpty.hidden = shown.length > 0;
 		els.panelEmpty.textContent = state.comments.length === 0
@@ -1565,6 +1569,15 @@
 			toggle.setAttribute("aria-label", `${toggle.textContent} comment ${commentNumber(comment)}`);
 			toggle.addEventListener("click", () => setCommentStatus(comment.id, next));
 			actions.append(toggle);
+			if (comment.sentAt === null) {
+				const remove = document.createElement("button");
+				remove.type = "button";
+				remove.textContent = "Remove";
+				remove.disabled = busy;
+				remove.setAttribute("aria-label", `Remove unsent comment ${commentNumber(comment)}`);
+				remove.addEventListener("click", () => removeComment(comment.id, document.activeElement === remove));
+				actions.append(remove);
+			}
 			item.append(show, actions);
 			return item;
 		}));
@@ -1576,16 +1589,19 @@
 	}
 
 	async function loadComments() {
+		const request = ++commentsRequest;
 		const slug = state.slug;
 		const path = commentsPath();
 		if (!systemFeedback() && !slug) { state.comments = []; renderComments(); return; }
-		let comments = [];
+		const current = () => request === commentsRequest && path === commentsPath() && slug === state.slug;
+		let comments;
 		try {
 			comments = (await getJson(path)).comments;
 		} catch (error) {
-			setStatus(`comments.json for ${slug} cannot be read: ${error.message}`, true);
+			if (current()) setStatus(`comments.json for ${slug} cannot be read: ${error.message}`, true);
+			return;
 		}
-		if (path !== commentsPath() || slug !== state.slug || !Array.isArray(comments)) return;
+		if (!current() || !Array.isArray(comments)) return;
 		state.comments = comments;
 		if (state.activeId && !comments.some((comment) => comment.id === state.activeId)) state.activeId = null;
 		allBoards().forEach(sendPins);
@@ -1642,14 +1658,43 @@
 		await loadComments();
 	}
 
-	els.sendAll.addEventListener("click", async () => {
-		const slug = state.slug;
-		if (!systemFeedback() && !slug) return;
-		els.sendAll.disabled = true;
-		const reply = await postJson(`${commentsPath()}/send-all`, {}).catch((error) => ({ ok: false, body: { error: error.message } }));
-		if (!reply.ok) setStatus(`Comments not sent: ${reply.body.reason || reply.body.error || "error"}`, true);
-		else setStatus(reply.body.sent ? `Sent ${reply.body.sent} comment${reply.body.sent === 1 ? "" : "s"} to the session` : "No unsent comments", false);
-		await loadComments();
+	async function feedbackAction(action, onReply, focusFilter = false) {
+		const path = commentsPath();
+		if (busyFeedback.has(path)) return;
+		busyFeedback.add(path);
+		renderList();
+		if (focusFilter) (state.filter === "open" ? els.filterOpen : els.filterResolved).focus();
+		try {
+			const reply = await postJson(`${path}/${action}`, {}).catch((error) => ({ ok: false, body: { error: error.message } }));
+			if (path !== commentsPath()) return;
+			onReply(reply);
+			await loadComments();
+		} finally {
+			busyFeedback.delete(path);
+			if (path === commentsPath()) renderList();
+		}
+	}
+
+	function removeComment(id, focusFilter) {
+		return feedbackAction(`${encodeURIComponent(id)}/remove`, (reply) => {
+			if (!reply.ok) {
+				setStatus(`Comment not removed: ${reply.body.reason || reply.body.error || "error"}`, true);
+				return;
+			}
+			state.comments = state.comments.filter((comment) => comment.id !== id);
+			if (state.activeId === id) state.activeId = null;
+			allBoards().forEach(sendPins);
+			renderComments();
+			setStatus("Comment removed", false);
+		}, focusFilter);
+	}
+
+	els.sendAll.addEventListener("click", () => {
+		if (!systemFeedback() && !state.slug) return;
+		return feedbackAction("send-all", (reply) => {
+			if (!reply.ok) setStatus(`Comments not sent: ${reply.body.reason || reply.body.error || "error"}`, true);
+			else setStatus(reply.body.sent ? `Sent ${reply.body.sent} comment${reply.body.sent === 1 ? "" : "s"} to the session` : "No unsent comments", false);
+		});
 	});
 
 	els.filterOpen.addEventListener("click", () => { state.filter = "open"; renderList(); });
@@ -1699,14 +1744,118 @@
 		const excerpt = typeof data.excerpt === "string" ? data.excerpt.slice(0, LIMITS.excerpt) : "";
 		const rect = data.rect && typeof data.rect === "object" ? data.rect : {};
 		const box = ["x", "y", "width", "height"].every((key) => isFiniteNumber(rect[key])) ? rect : { x: 0, y: 0, width: 0, height: 0 };
-		return { selector, excerpt, rect: { x: box.x, y: box.y, width: box.width, height: box.height } };
+		const revision = typeof data.revision === "string" && /^[a-f0-9]{64}$/.test(data.revision) ? data.revision : "";
+		return { selector, excerpt, revision, rect: { x: box.x, y: box.y, width: box.width, height: box.height } };
 	}
+
+	// A draft belongs to one artboard revision. Never reinterpret old selectors after a refresh.
+	let scopeDraft = null;
+	let scopeBusy = false;
+	let scopeHistorySlug = null;
+	let scopeValidation = null;
+	let scopeValidationId = 0;
+	const scopeDialog = $("gd-scope-dialog");
+	function validateScopeDraft(draft) {
+		const board = state.boards.find(board => board.slug === draft.slug && board.artboard.file === draft.file);
+		if (!board) return Promise.reject(new Error("Open the selected proposal before implementing its areas."));
+		return new Promise((resolve, reject) => {
+			const id = ++scopeValidationId;
+			const timer = setTimeout(() => { scopeValidation = null; reject(new Error("Could not validate areas. Reselect them in the current preview.")); }, 3000);
+			scopeValidation = { id, source: board.frame.contentWindow, finish(valid) {
+				clearTimeout(timer); scopeValidation = null;
+				if (valid) resolve(); else reject(new Error("Selected areas changed, disappeared or became ambiguous. Clear and reselect them."));
+			} };
+			board.frame.contentWindow?.postMessage({ type: "gd:validate-scope", id, revision: draft.revision, areas: draft.areas }, "*");
+		});
+	}
+	function renderScope() {
+		$("gd-review-scope").textContent = `Review areas (${scopeDraft?.areas.length || 0})`;
+		$("gd-scope-reference").textContent = scopeDraft ? `${scopeDraft.slug}/${scopeDraft.file}` : "Select areas from one proposal using the element picker.";
+		$("gd-scope-send").disabled = scopeBusy || !scopeDraft?.areas.length;
+		$("gd-scope-clear").disabled = scopeBusy;
+		$("gd-scope-areas").replaceChildren();
+		for (const area of scopeDraft?.areas || []) {
+			const item = document.createElement("li");
+			const label = document.createElement("span"); label.textContent = `${area.selector} — ${area.excerpt}`;
+			const remove = document.createElement("button"); remove.type = "button"; remove.textContent = "Remove"; remove.disabled = scopeBusy;
+			remove.addEventListener("click", () => { scopeDraft.areas = scopeDraft.areas.filter(value => value !== area); renderScope(); });
+			item.append(label, remove); $("gd-scope-areas").append(item);
+		}
+	}
+	async function refreshScopeHistory() {
+		const slug = scopeHistorySlug;
+		$("gd-scope-history").replaceChildren();
+		if (!slug) return;
+		try {
+			const result = await getJson(`api/designs/${encodeURIComponent(slug)}/implementation-scopes/history`);
+			if (slug !== scopeHistorySlug) return;
+			for (const request of (result.requests || []).slice().reverse()) {
+				const item = document.createElement("li");
+				const details = document.createElement("details");
+				const summary = document.createElement("summary");
+				summary.textContent = `${request.file} · ${request.queued && request.status === "sent" ? "Queued" : request.status} · ${request.changes}`;
+				const description = document.createElement("p");
+				description.textContent = `Request: ${request.id}. Areas: ${request.areas.map(area => area.selector).join(", ")}. Keep unchanged: ${request.preserve}.${request.note ? ` Progress: ${request.note}` : ""}`;
+				details.append(summary, description); item.append(details);
+				$("gd-scope-history").append(item);
+			}
+		} catch (error) { $("gd-scope-message").textContent = error.message; }
+	}
+	$("gd-select-areas").addEventListener("click", () => {
+		if (state.compare) return;
+		setCommenting(true);
+		setStatus("Select an element, then choose Add selected element to implementation scope. Repeat for more areas.", false);
+	});
+	$("gd-add-area").addEventListener("click", () => {
+		const pick = state.pick;
+		if (scopeBusy || !pick?.board || pick.board.system || !pick.revision) return;
+		const slug = pick.board.slug;
+		const file = pick.board.artboard.file;
+		if (scopeDraft && (scopeDraft.slug !== slug || scopeDraft.file !== file || scopeDraft.revision !== pick.revision)) {
+			showToast("Clear the existing area selection before selecting another proposal or revision.", true); return;
+		}
+		if (!scopeDraft) scopeDraft = { slug, file, revision: pick.revision, areas: [], requestId: `scope-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}` };
+		if (scopeDraft.areas.some(area => area.selector === pick.selector)) { closePopover(); return; }
+		if (scopeDraft.areas.length >= 10) { showToast("Select at most 10 areas per request.", true); return; }
+		scopeDraft.areas.push({ selector: pick.selector, excerpt: pick.excerpt });
+		renderScope(); closePopover(); showToast("Area added. Select more areas or choose Review areas.", false);
+	});
+	$("gd-review-scope").addEventListener("click", () => {
+		scopeHistorySlug = scopeDraft?.slug || state.slug;
+		$("gd-scope-message").textContent = "";
+		renderScope(); scopeDialog.hidden = false; scopeDialog.showModal();
+		$("gd-scope-changes").focus();
+		refreshScopeHistory();
+	});
+	$("gd-scope-close").addEventListener("click", () => { scopeDialog.close(); scopeDialog.hidden = true; $("gd-review-scope").focus(); });
+	scopeDialog.addEventListener("cancel", () => { scopeDialog.hidden = true; });
+	$("gd-scope-clear").addEventListener("click", () => { scopeDraft = null; $("gd-scope-changes").value = ""; renderScope(); });
+	$("gd-scope-refresh").addEventListener("click", refreshScopeHistory);
+	$("gd-scope-form").addEventListener("submit", async event => {
+		event.preventDefault();
+		if (scopeBusy || !scopeDraft?.areas.length) return;
+		const changes = $("gd-scope-changes").value.trim();
+		const preserve = $("gd-scope-preserve").value.trim();
+		if (!changes || !preserve) { $("gd-scope-message").textContent = "Describe the requested changes and what must stay unchanged."; return; }
+		const { slug, ...input } = scopeDraft;
+		scopeBusy = true; renderScope();
+		try {
+			await validateScopeDraft(scopeDraft);
+			const result = await postJson(`api/designs/${encodeURIComponent(slug)}/implementation-scopes`, { ...input, changes, preserve });
+			if (!result.ok) throw new Error(result.body.reason || result.body.error || "Scoped implementation request failed");
+			scopeDraft = null; $("gd-scope-changes").value = "";
+			$("gd-scope-message").textContent = `Scoped request ${result.body.request.id} ${result.body.request.queued ? "queued" : "sent"}. Whole-page progress is unchanged.`;
+			await refreshScopeHistory();
+		} catch (error) { $("gd-scope-message").textContent = error.message; }
+		finally { scopeBusy = false; renderScope(); }
+	});
 
 	function openPopover(board, pick) {
 		if (board) selectBoardDesign(board);
 		closePopover();
 		clearTimeout(state.closeTimer);
 		state.pick = { board, ...pick, slug: state.slug };
+		$("gd-add-area").hidden = !board || board.system || !pick.revision;
 		els.commentScope.value = board?.system || pick.system ? "system" : board ? "element" : "general";
 		els.scopeElement.disabled = !board || board.system;
 		updateCommentScope();
@@ -1907,6 +2056,10 @@
 		const board = system ?? state.boards.find((candidate) => candidate.frame.contentWindow === event.source);
 		if (!board || !event.data || typeof event.data !== "object") return;
 		const data = event.data;
+		if (data.type === "gd:scope-validation") {
+			if (scopeValidation?.source === event.source && scopeValidation.id === data.id) scopeValidation.finish(data.valid === true);
+			return;
+		}
 		if (data.type === "gd:pick") {
 			if (!state.commenting || (state.focus && board !== state.focus)) return;
 			const pick = readPick(data);

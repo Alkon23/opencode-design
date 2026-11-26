@@ -139,6 +139,16 @@ specifications; do not present proposed preview tokens as existing app tokens.
 
 On a canvas selection handoff:
 
+- A **scoped request** selects areas within one artboard, not the entire page.
+  Record its request ID, source revision, selectors/excerpts, requested changes and
+  preservation constraints in the relevant feature specification. The surrounding
+  UI is reference context, not additional implementation scope. Distinguish changes
+  approved now from deferred updates, even within the same section. Do not pull
+  unrelated comments into the scope or mark the whole page selected/implemented.
+  If the source revision or selected areas no longer match, request reselection.
+  Preserve the specification-only boundary: no production edits or handoff progress
+  claims for capturing a scoped request.
+
 1. Read **every selected target**, its manifest, reference relationships, effective
    system tokens and applicable feedback/screenshots. Do not substitute unselected
    alternatives or expand the chosen scope. If scope was not approved, run the gate.

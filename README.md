@@ -23,8 +23,9 @@ The package is not published yet.
 4. In an editing agent, ask: **“Design three proposals for a pricing page.”**
 
 The session's current model writes the proposals. The canvas opens in your browser.
-Turn on **Comment**, click an element, and **Save** comments. Click **Send feedback**
-when ready to submit the collected batch. The agent revises only
+Turn on **Comment**, click an element, and **Save** comments. Use **Remove** in the
+comments list to discard any unsent comment, then click **Send feedback** when
+ready to submit the remaining batch. The agent revises only
 that proposal, resolves the comment, and refreshes the canvas.
 
 Request toasts appear in the canvas's top-right corner: **Working** with an
@@ -167,6 +168,30 @@ tokens leave overrides preserved but inactive. Removing an override restores the
 The structured source snapshot is `.design/system-source.json`; generated `system.md`
 and `system.html` show effective values and override labels. Existing boards without
 a snapshot need one source sync before overrides can be applied.
+
+## Implement only selected areas
+
+Use **Select areas**, click an element in a proposal, then **Add selected element
+to implementation scope**. Repeat for up to 10 areas within that proposal. Open
+**Review areas** to remove areas, describe **Changes to implement now**, and state
+what to **Keep unchanged**. Submit with **Implement this scope**.
+
+For example: import a page, design a new pricing section in context, then select
+that section and request only its layout and spacing while deferring colors.
+The rest of the page remains reference context, not permission to rebuild it.
+Whole-page selection and **Implement selected** continue to work separately.
+
+Selections are bound to a preview revision and revalidated before submission;
+changed or ambiguous selections require reselection. Clear the draft before
+switching proposals. Drafts last only while the canvas page stays open. Automatic
+visual-diff selection is not included.
+
+Each scoped request has its own ID and progress in **Review areas → Refresh
+progress** and `.design/<slug>/implementation-scopes.json`. Completing one does
+not mark the whole page implemented or change the chosen alternative. A coding
+agent reports progress with `design_canvas` action `handoff`, the artboard `target`,
+and that exact `requestId`. In the Design agent, the same request captures only
+the scoped requirements in specifications; it does not implement production code.
 
 ## Design agent: specifications before implementation
 

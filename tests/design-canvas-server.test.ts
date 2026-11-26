@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { createDesignScopeStore, designScopeRevision } from "../lib/design-scopes.ts";
 import { trySymlink } from "./helpers.ts";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
@@ -75,7 +77,7 @@ function fixture(t: TestContext) {
 	return { root, outside };
 }
 
-async function start(t: TestContext, extra: Pick<DesignCanvasServerOptions, "initialSlug" | "onImplement" | "onSync"> = {}) {
+async function start(t: TestContext, extra: Pick<DesignCanvasServerOptions, "initialSlug" | "onImplement" | "onSync" | "onImplementScope"> = {}) {
 	const { root } = fixture(t);
 	const comments: DesignComment[] = [];
 	const batches: DesignComment[][] = [];
@@ -108,6 +110,35 @@ test("system sync validates request identity and keeps token, Host, Origin and m
 	assert.deepEqual(delivered, []);
 	assert.equal((await rawRequest(port, path, options)).status, 202);
 	assert.deepEqual(delivered, ["sync-1"]);
+});
+
+test("scoped implementation protects its routes, rejects stale selections and records independent progress", async t => {
+	const delivered: string[] = [];
+	const { port, base, root } = await start(t, { onImplementScope: async (_slug, request) => { delivered.push(request.id); return { queued: true }; } });
+	const path = `${base}api/designs/alpha/implementation-scopes`;
+	const input = { file: "01-hero.html", revision: await designScopeRevision(root, "alpha", "01-hero.html"), areas: [{ selector: "h1", excerpt: "Hero" }], changes: "Typography only", preserve: "Layout and other UI", requestId: "scope-http-1" };
+	const options = { method: "POST", headers: { Origin: `http://127.0.0.1:${port}`, "Content-Type": "application/json" }, body: JSON.stringify(input) };
+	assert.equal((await rawRequest(port, path, { ...options, host: "evil.invalid" })).status, 421);
+	assert.equal((await rawRequest(port, path.replace(TOKEN, "wrong"), options)).status, 404);
+	assert.equal((await rawRequest(port, path, { ...options, headers: { ...options.headers, Origin: "http://evil.invalid" } })).status, 403);
+	assert.equal((await rawRequest(port, path, { ...options, headers: { ...options.headers, "Content-Type": "text/plain" } })).status, 415);
+	assert.equal((await rawRequest(port, path, { ...options, method: "DELETE", body: undefined })).status, 405);
+	assert.equal((await rawRequest(port, path, { ...options, body: JSON.stringify({ ...input, areas: [] }) })).status, 400);
+	assert.equal((await rawRequest(port, path, { ...options, body: JSON.stringify({ ...input, file: "sub/inner.html" }) })).status, 400);
+	assert.equal(delivered.length, 0);
+	assert.equal((await rawRequest(port, path, options)).status, 202);
+	assert.equal((await rawRequest(port, path, options)).status, 202, "retry returns same request");
+	assert.deepEqual(delivered, [input.requestId]);
+	assert.equal(existsSync(join(root, "alpha", "handoffs.json")), false);
+	await createDesignScopeStore(root).progress("alpha", input.file, input.requestId, "implemented");
+	const historyReply = await rawRequest(port, path + "/history");
+	assert.equal(historyReply.status, 200);
+	const history = JSON.parse(historyReply.body);
+	assert.equal(history.requests[0].status, "implemented");
+	writeFileSync(join(root, "alpha", input.file), "<h1>Changed</h1>");
+	const stale = await rawRequest(port, path, { ...options, body: JSON.stringify({ ...input, requestId: "scope-http-2" }) });
+	assert.equal(stale.status, 409);
+	assert.match(stale.body, /reselect/);
 });
 
 test("system sync reports unavailable and failed delivery without claiming completion", async t => {
@@ -246,7 +277,7 @@ test("a manifest is returned normalized, and invalid slugs or manifests are refu
 
 test("artboard HTML is served sandboxed with the inspector injected once", async (t) => {
 	const { port, base, root } = await start(t);
-	const inspector = `<script src="${base}assets/inspector.js"></script>`;
+	const inspector = (source: string) => `<script src="${base}assets/inspector.js" data-revision="${createHash("sha256").update(source).digest("hex")}"></script>`;
 	const hero = await rawRequest(port, `${base}files/alpha/01-hero.html`);
 	assert.equal(hero.status, 200);
 	assert.match(String(hero.headers["content-type"]), /^text\/html/);
@@ -254,8 +285,8 @@ test("artboard HTML is served sandboxed with the inspector injected once", async
 	assert.equal(hero.headers["cache-control"], "no-store");
 	assert.match(String(hero.headers["content-security-policy"]), /^sandbox allow-scripts;/);
 	assert.match(String(hero.headers["content-security-policy"]), /connect-src 'none'/);
-	assert.equal(hero.body, `<!doctype html><html><body><h1>Hero</h1>${inspector}</body></html>`);
-	assert.equal((await rawRequest(port, `${base}files/alpha/02-bare.html`)).body, `<h1>Bare</h1>${inspector}`);
+	assert.equal(hero.body, `<!doctype html><html><body><h1>Hero</h1>${inspector(readFileSync(join(root, "alpha", "01-hero.html"), "utf8"))}</body></html>`);
+	assert.equal((await rawRequest(port, `${base}files/alpha/02-bare.html`)).body, `<h1>Bare</h1>${inspector("<h1>Bare</h1>")}`);
 	assert.equal((await rawRequest(port, `${base}files/alpha/sub/inner.html`)).status, 200);
 	await t.test("a symlink inside the design is allowed", async (sub) => {
 		if (!existsSync(join(root, "alpha", "alias.html"))) { sub.skip("File symlinks require Windows Developer Mode"); return; }
@@ -497,6 +528,68 @@ test("a failing batch delivery leaves the comments unsent", async (t) => {
 	assert.equal(storedComments(root)[0].sentAt, null);
 });
 
+test("draft removal persists for design and system feedback and excludes removed comments from delivery", async (t) => {
+	const { port, root, base, batches } = await start(t);
+	writeFileSync(join(root, "system.html"), SYSTEM_HTML);
+	const design = "api/designs/alpha/comments";
+	const system = "api/system/comments";
+	const add = async (input: Record<string, unknown>) => {
+		const response = await postComment(port, { ...input, mode: "collect" });
+		assert.equal(response.status, 201, response.body);
+		return JSON.parse(response.body).id as string;
+	};
+	const element = await add({ ...VALID, screenshot: SHOT });
+	const general = await add({ slug: "alpha", scope: "general", comment: "Discard general feedback" });
+	const keep = await add({ slug: "alpha", scope: "general", comment: "Keep general feedback" });
+	const systemDraft = await add({ scope: "system", comment: "Discard system feedback" });
+	const image = join(root, "alpha", ".screenshots", `${element}.png`);
+	assert.ok(existsSync(image));
+
+	assert.equal((await postJson(port, `${design}/${element}/remove`, {}, { Origin: "http://evil.example" })).status, 403);
+	assert.equal((await postJson(port, `${design}/${general}/status`, { status: "resolved" })).status, 200);
+	for (const path of [`${design}/${element}`, `${design}/${general}`, `${system}/${systemDraft}`]) {
+		assert.equal((await postJson(port, `${path}/remove`, {})).status, 200);
+		assert.equal((await postJson(port, `${path}/remove`, {})).status, 404);
+	}
+	assert.equal(existsSync(image), false);
+	assert.equal((await rawRequest(port, `${base}${design}/${element}/screenshot`)).status, 404);
+	assert.deepEqual(storedComments(root).map((comment) => comment.id), [keep]);
+	assert.deepEqual(JSON.parse((await rawRequest(port, `${base}${system}`)).body).comments, []);
+	assert.equal((await postJson(port, `${design}/send-all`, {})).status, 202);
+	assert.equal((await postJson(port, `${system}/send-all`, {})).status, 200);
+	assert.deepEqual(batches.map((batch) => batch.map((comment) => comment.id)), [[keep]]);
+	assert.equal((await postJson(port, `${design}/${keep}/remove`, {})).status, 409);
+	assert.deepEqual(storedComments(root).map((comment) => comment.id), [keep]);
+});
+
+test("a removal racing an in-flight send cannot erase the sent comment", async (t) => {
+	const { root } = fixture(t);
+	let started!: () => void;
+	let release!: () => void;
+	const deliveryStarted = new Promise<void>((resolve) => { started = resolve; });
+	const gate = new Promise<void>((resolve) => { release = resolve; });
+	const server = await startDesignCanvasServer({
+		designRoot: root, onComment: () => {}, randomToken: () => TOKEN,
+		onComments: () => { started(); return gate; },
+	});
+	t.after(() => server.close());
+	assert.equal((await postComment(server.port, { ...VALID, mode: "collect" })).status, 201);
+	const [{ id }] = storedComments(root);
+	const design = "api/designs/alpha/comments";
+	const send = postJson(server.port, `${design}/send-all`, {});
+	await deliveryStarted;
+	const remove = postJson(server.port, `${design}/${id}/remove`, {});
+	try {
+		const result = await Promise.race([remove, new Promise<"waiting">((resolve) => setTimeout(() => resolve("waiting"), 50))]);
+		assert.equal(result, "waiting", "removal must wait for the delivery lock");
+	} finally {
+		release();
+	}
+	assert.equal((await send).status, 202);
+	assert.equal((await remove).status, 409);
+	assert.ok(storedComments(root)[0].sentAt);
+});
+
 // Advisory 4: a canvas opened through localhost posts with its own localhost origin.
 test("POSTs accept the server's own localhost origin and no look-alike", async (t) => {
 	const { port, root, comments } = await start(t);
@@ -735,7 +828,7 @@ test("the system board is served sandboxed with the inspector injected", async (
 	assert.match(String(board.headers["content-security-policy"]), /^sandbox allow-scripts;/);
 	assert.match(String(board.headers["content-security-policy"]), /connect-src 'none'/);
 	assert.equal(board.headers["cross-origin-resource-policy"], undefined);
-	assert.equal(board.body, `<!doctype html><html><body><h1>Tokens</h1><script src="${base}assets/inspector.js"></script></body></html>`);
+	assert.equal(board.body, `<!doctype html><html><body><h1>Tokens</h1><script src="${base}assets/inspector.js" data-revision="${createHash("sha256").update(SYSTEM_HTML).digest("hex")}"></script></body></html>`);
 	// Only that one file: system.md and other root names are not routes.
 	writeFileSync(join(root, "system.md"), "# Tokens");
 	for (const path of ["system.md", "system.htm", "system.html/x", "api/system/x", "files/system.html"]) {

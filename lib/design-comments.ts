@@ -84,6 +84,7 @@ export interface DesignCommentStore {
 	/** The design's comments; a missing comments.json is an empty document. */
 	read(slug: string): Promise<DesignCommentsDocument>;
 	add(slug: string, input: DesignCommentInput): Promise<StoredDesignComment>;
+	removeUnsent(slug: string, id: string): Promise<"removed" | "not-found" | "already-sent">;
 	setStatus(slug: string, ids: readonly string[], status: DesignCommentStatus): Promise<{ updated: StoredDesignComment[]; unknown: string[] }>;
 	/** Stamps sentAt on comments that have none yet. */
 	markSent(slug: string, ids: readonly string[]): Promise<StoredDesignComment[]>;
@@ -408,6 +409,28 @@ function createCommentStore(designRoot: string, deps: DesignCommentStoreDeps, sy
 					throw error;
 				}
 				return comment;
+			});
+		},
+
+		async removeUnsent(slug, id) {
+			if (!isDesignCommentId(id)) throw new DesignCommentsError("invalid-input", "Invalid comment id");
+			const { dir, path } = await locate(slug);
+			return serializeDesignWrite(path, async () => {
+				const document = await load(path);
+				const index = document.comments.findIndex((comment) => comment.id === id);
+				if (index === -1) return "not-found";
+				const comment = document.comments[index];
+				if (comment.sentAt !== null) return "already-sent";
+				document.comments.splice(index, 1);
+				await save(dir, path, document);
+
+				// Only clean up an attachment owned by this comment, and only after the removal is durable.
+				if (comment.screenshot?.startsWith(`${screenshotsName}/${id}.`) &&
+					!document.comments.some((other) => other.screenshot === comment.screenshot)) {
+					const name = comment.screenshot.slice(screenshotsName.length + 1);
+					await screenshotsDir(dir, slug, false).then((shots) => shots ? unlink(join(shots, name)) : undefined).catch(() => {});
+				}
+				return "removed";
 			});
 		},
 

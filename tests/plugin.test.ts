@@ -10,6 +10,7 @@ import { setupDesign, promptContent, type DesignPluginDeps } from "../src/plugin
 import { createDesignCommentStore } from "../lib/design-comments.ts";
 import { DESIGN_TOOL_NAME, DESIGN_COMMENTS_TOOL_NAME, DESIGN_SYNC_REQUEST } from "../lib/design.ts";
 import { createDesignStatusStore } from "../lib/design-status.ts";
+import { createDesignScopeStore, designScopeRevision } from "../lib/design-scopes.ts";
 
 type Context = Plugin.Context;
 type Prompt = Parameters<Context["session"]["prompt"]>[0];
@@ -365,6 +366,26 @@ test("selected pages are handed off together in one originating-session prompt",
     const saved = JSON.parse(readFileSync(join(h.dirs.a, ".design", target.slug, "handoffs.json"), "utf8"));
     assert.equal(saved.chosen, target.file);
   }
+});
+
+test("scoped canvas delivery stays with its origin, excludes unrelated feedback and reports only scoped progress", async t => {
+  const h = await host(t);
+  const url = await open(h);
+  const root = join(h.dirs.a, ".design");
+  await createDesignCommentStore(root).add("landing", { scope: "general", comment: "Unrelated redesign of the entire app" });
+  const input = { file: "01-calm.html", revision: await designScopeRevision(root, "landing", "01-calm.html"), areas: [{ selector: "#title", excerpt: "Hello" }], changes: "Update heading spacing only", preserve: "Colors, header, footer and behavior", requestId: "scope-origin-1" };
+  await open(h, "ses_b");
+  assert.equal((await post(url, "api/designs/landing/implementation-scopes", input)).status, 202);
+  assert.equal(h.prompts.length, 1);
+  assert.equal(h.prompts[0].sessionID, "ses_a");
+  assert.match(h.prompts[0].text, /Update heading spacing only/);
+  assert.equal(h.prompts[0].text.includes("Unrelated redesign"), false);
+  await h.invoke(DESIGN_TOOL_NAME, "ses_a", { action: "handoff", target: "landing/01-calm.html", requestId: input.requestId, status: "implemented" });
+  assert.equal((await createDesignScopeStore(root).list("landing"))[0].status, "implemented");
+  assert.equal(existsSync(join(root, "landing", "handoffs.json")), false);
+  h.sessions.get("ses_a")!.location.directory = h.dirs.b;
+  assert.equal((await post(url, "api/designs/landing/implementation-scopes", { ...input, requestId: "scope-moved-2" })).status, 409);
+  assert.equal((await createDesignScopeStore(root).list("landing")).length, 1, "moved-session delivery rolled back");
 });
 
 test("failed multi-page delivery rolls back every selected handoff", async (t) => {

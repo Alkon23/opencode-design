@@ -245,6 +245,64 @@ function click(target: FakeElement, x: number, y: number) {
 	target.dispatch("pointerup", { button: 0, pointerId: 1, clientX: x, clientY: y });
 }
 
+test("area selection reviews exact scope, validates the preview and submits independently of page selection", async () => {
+	const path = "/t/api/designs/alpha/implementation-scopes";
+	const canvas = await loadCanvas(300, { [path]: { request: { id: "scope-test-1", queued: true } }, [path + "/history"]: { requests: [] } });
+	const el = (id: string) => canvas.document.getElementById(id);
+	const frame = canvas.boards[0].frame.contentWindow!;
+	el("gd-select-areas").dispatch("click");
+	const pick = { type: "gd:pick", selector: "#pricing", excerpt: "Plans", revision: "a".repeat(64), rect: { x: 0, y: 0, width: 100, height: 50 } };
+	canvas.message(frame, pick);
+	assert.equal(el("gd-add-area").hidden, false);
+	el("gd-add-area").dispatch("click");
+	assert.equal(el("gd-review-scope").textContent, "Review areas (1)");
+	canvas.message(frame, pick); el("gd-add-area").dispatch("click");
+	assert.equal(el("gd-review-scope").textContent, "Review areas (1)", "deduplicates selectors");
+	canvas.message(frame, { ...pick, revision: "b".repeat(64), selector: "#other" }); el("gd-add-area").dispatch("click");
+	assert.match(el("gd-toast").textContent, /revision/);
+	el("gd-review-scope").dispatch("click");
+	assert.match(el("gd-scope-reference").textContent, /alpha\/01-a.html/);
+	assert.match(el("gd-scope-areas").children[0].children[0].textContent, /#pricing/);
+	el("gd-scope-changes").value = "Spacing only";
+	el("gd-scope-preserve").value = "Existing colors, behavior and all unselected UI";
+	el("gd-scope-form").dispatch("submit");
+	el("gd-scope-form").dispatch("submit");
+	assert.equal(canvas.posts.length, 0, "waits for current preview validation");
+	const validation = frame.posted.findLast(message => message.type === "gd:validate-scope");
+	canvas.message(canvas.boards[1].frame.contentWindow, { type: "gd:scope-validation", id: validation.id, valid: true });
+	assert.equal(canvas.posts.length, 0, "ignores another artboard's reply");
+	canvas.message(frame, { type: "gd:scope-validation", id: validation.id, valid: true });
+	for (let i = 0; i < 5; i++) await flush();
+	assert.equal(canvas.posts.length, 1);
+	const posted = canvas.posts[0].body as Record<string, unknown>;
+	assert.equal(canvas.posts[0].url, path);
+	assert.equal(posted.changes, "Spacing only");
+	assert.equal(posted.preserve, el("gd-scope-preserve").value);
+	assert.deepEqual(posted.areas, [{ selector: "#pricing", excerpt: "Plans" }]);
+	assert.match(String(posted.requestId), /^scope-/);
+	assert.match(el("gd-scope-message").textContent, /Whole-page progress is unchanged/);
+	assert.equal(el("gd-review-scope").textContent, "Review areas (0)");
+});
+
+test("changed live selections refuse scoped submission and keep the draft for correction", async () => {
+	const canvas = await loadCanvas();
+	const el = (id: string) => canvas.document.getElementById(id);
+	const frame = canvas.boards[0].frame.contentWindow!;
+	el("gd-select-areas").dispatch("click");
+	canvas.message(frame, { type: "gd:pick", selector: "section", excerpt: "Plans", revision: "a".repeat(64) });
+	el("gd-add-area").dispatch("click");
+	el("gd-scope-changes").value = "Layout only"; el("gd-scope-preserve").value = "Everything else";
+	el("gd-scope-form").dispatch("submit");
+	const validation = frame.posted.findLast(message => message.type === "gd:validate-scope");
+	canvas.message(frame, { type: "gd:scope-validation", id: validation.id, valid: false });
+	for (let i = 0; i < 5; i++) await flush();
+	assert.equal(canvas.posts.length, 0);
+	assert.match(el("gd-scope-message").textContent, /reselect/);
+	assert.equal(el("gd-review-scope").textContent, "Review areas (1)");
+	el("gd-scope-clear").dispatch("click");
+	assert.equal(el("gd-review-scope").textContent, "Review areas (0)");
+});
+
 test("startup repairs toast placement from a running server's cached legacy template", async () => {
 	const canvas = await loadCanvas(300, {}, true);
 	const viewport = canvas.document.getElementById("gd-viewport");
@@ -410,6 +468,34 @@ test("general comments appear as All proposals without pins, detached badges, or
 	assert.equal(canvas.world.style.transform, before);
 	assert.equal(canvas.boards[0].frame.contentWindow!.posted.some((p) => p.type === "gd:highlight"), false);
 	assert.equal(canvas.document.getElementById("gd-send-all").textContent, "Send feedback (2)");
+});
+
+test("removing an unsent comment updates the list, pins and Send feedback count", async () => {
+	const path = "/t/api/designs/alpha/comments";
+	const draft = { id: "element1", file: "01-a.html", selector: "#hero", comment: "Remove this", status: "open", sentAt: null };
+	const sent = { id: "general1", scope: "general", comment: "Keep this", status: "open", sentAt: "2026-11-03T10:00:00Z" };
+	const canvas = await loadCanvas(300, { [path]: { comments: [draft, sent] }, [`${path}/${draft.id}/remove`]: { ok: true } });
+	const get = (id: string) => canvas.document.getElementById(id);
+	const list = get("gd-comment-list");
+	const send = get("gd-send-all");
+	const remove = withClass(list.children[0], "gd-comment-actions")[0].children.find((button) => button.textContent === "Remove");
+	assert.ok(remove);
+	assert.deepEqual(withClass(list.children[1], "gd-comment-actions")[0].children.map((button) => button.textContent), ["Resolve"]);
+	canvas.boards[0].frame.dispatch("load");
+	const pins = () => canvas.boards[0].frame.contentWindow!.posted.filter((message) => message.type === "gd:pins").at(-1).pins;
+	assert.deepEqual(pins(), [{ id: draft.id, selector: "#hero" }]);
+
+	canvas.replies[path] = { comments: [sent] };
+	remove.dispatch("click");
+	assert.equal(send.disabled, true, "feedback cannot be sent while removal is pending");
+	for (let i = 0; i < 5; i++) await flush();
+
+	assert.deepEqual(canvas.posts, [{ url: `${path}/${draft.id}/remove`, body: {} }]);
+	assert.deepEqual(list.children.map((item) => item.dataset.id), [sent.id]);
+	assert.deepEqual(pins(), []);
+	assert.equal(send.textContent, "Send feedback (0)");
+	assert.equal(send.disabled, true);
+	assert.match(get("gd-status").textContent, /Comment removed/);
 });
 
 test("changing designs closes a general draft and system-only views disable general comments", async () => {
@@ -957,7 +1043,7 @@ test("a show event for another design leaves focus, loads that design and replac
 	assert.equal(canvas.fetched.length, fetches, "a malformed show event is ignored");
 });
 
-function loadInspector() {
+function loadInspector(revision = "") {
 	const posted: any[] = [];
 	const listeners = new Map<string, Listener[]>();
 	class Element {}
@@ -981,12 +1067,13 @@ function loadInspector() {
 	const scrolling = { scrollTop: 0, scrollLeft: 0, clientHeight: 100, scrollHeight: 100, clientWidth: 100, scrollWidth: 100, parentElement: null };
 	const documentElement = Object.assign(makeNode(), { append() {} });
 	const document = {
+		currentScript: { dataset: { revision } },
 		documentElement,
 		body: makeNode(),
 		scrollingElement: scrolling,
 		createElement: makeNode,
 		elementFromPoint: () => button,
-		querySelectorAll: (selector: string) => (selector === "#cta" ? [button] : []),
+		querySelectorAll: (selector: string) => (selector === "#cta" ? [button] : selector === ".ambiguous" ? [button, button] : []),
 		querySelector: () => null,
 	};
 	const parent = { postMessage: (message: any) => posted.push(structuredCopy(message)) };
@@ -1034,6 +1121,24 @@ test("the inspector picks the element under a routed point only in comment mode"
 	assert.deepEqual(inspector.posted, [{ type: "gd:pick", selector: "#cta", excerpt: "Buy now", rect: { x: 4, y: 8, width: 60, height: 20 } }]);
 	inspector.fromParent({ type: "gd:pick-at", x: "10", y: 12 });
 	assert.equal(inspector.posted.length, 1, "non-numeric points are ignored");
+});
+
+test("inspector binds selections to served revision and revalidates unique selector and excerpt", () => {
+	const revision = "a".repeat(64);
+	const inspector = loadInspector(revision);
+	inspector.fromParent({ type: "gd:mode", enabled: true });
+	inspector.fromParent({ type: "gd:pick-at", x: 10, y: 12 });
+	assert.equal(inspector.posted[0].revision, revision);
+	const input = { type: "gd:validate-scope", id: 1, revision, areas: [{ selector: "#cta", excerpt: "Buy now" }] };
+	inspector.fromParent(input);
+	assert.deepEqual(inspector.posted.at(-1), { type: "gd:scope-validation", id: 1, valid: true });
+	for (const invalid of [{ ...input, revision: "b".repeat(64) }, { ...input, areas: [{ selector: "#missing", excerpt: "" }] }, { ...input, areas: [{ selector: ".ambiguous", excerpt: "Buy now" }] }, { ...input, areas: [{ selector: "#cta", excerpt: "Different element" }] }]) {
+		inspector.fromParent(invalid);
+		assert.equal(inspector.posted.at(-1).valid, false);
+	}
+	const count = inspector.posted.length;
+	inspector.fire("message", { source: {}, data: input });
+	assert.equal(inspector.posted.length, count, "untrusted frame cannot request validation");
 });
 
 test("in focus mode the inspector leaves the wheel to the artboard and never pans the canvas", () => {

@@ -481,6 +481,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 .gd-comment-actions {
 	display: flex;
 	justify-content: flex-end;
+	gap: 6px;
 	padding: 0 8px 8px;
 }
 
@@ -707,17 +708,15 @@ button:disabled { opacity: 0.5; cursor: default; }
 .gd-request-content strong { display: block; font-size: 14px; font-weight: 600; }
 .gd-request-content small { display: block; margin-top: 4px; color: var(--gd-muted); font-size: 12px; overflow-wrap: anywhere; }
 .gd-request-icon { display: grid; place-items: center; flex: none; width: 17px; height: 17px; color: var(--gd-muted); }
-.gd-request-spinner { border: 2px solid var(--gd-border); border-top-color: var(--gd-accent); border-radius: 50%; }
+.gd-request-icon[hidden] { display: none; }
 .gd-request-completed .gd-request-icon { color: var(--gd-success); }
 .gd-request-failed .gd-request-icon, .gd-request-cancelled .gd-request-icon { color: var(--gd-danger); }
 .gd-request-track { height: 3px; margin-top: 14px; border-radius: 6px; background: var(--gd-border); overflow: hidden; }
 .gd-request-track[hidden] { display: none; }
 .gd-request-track i { display: block; width: 35%; height: 100%; background: var(--gd-accent); }
 @media (prefers-reduced-motion: no-preference) {
-	.gd-request-spinner { animation: gd-request-spin 1s linear infinite; }
 	.gd-request-track i { animation: gd-request-travel 2s ease-in-out infinite alternate; }
 }
-@keyframes gd-request-spin { to { transform: rotate(360deg); } }
 @keyframes gd-request-travel { to { transform: translateX(185%); } }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -725,3 +724,9 @@ button:disabled { opacity: 0.5; cursor: default; }
 	.gd-shield-hint { transition: opacity 120ms ease; }
 	.gd-artboard { transition: opacity 160ms ease; }
 }
+/* Scoped implementation review uses the same modal surface as proposal discard. */
+#gd-scope-dialog { width: min(640px, calc(100vw - 32px)); max-height: 85vh; overflow: auto; }
+#gd-scope-dialog label { display: block; margin-top: 12px; }
+#gd-scope-dialog textarea { box-sizing: border-box; width: 100%; margin: 6px 0 12px; }
+#gd-scope-dialog li { overflow-wrap: anywhere; margin-bottom: 12px; }
+#gd-scope-dialog li button { margin-left: 8px; }

@@ -44,6 +44,7 @@ from production implementation. `/design` is optional; plain requests work too.
 | New page from a reference | Reuse the reserved child design, preserve parent/requestId, create at least the requested 3+ alternatives with the same app identity |
 | Canvas feedback | List, apply, resolve only completed comment IDs |
 | Implement | Get the tool's handoff, implement in the real stack, report progress |
+| Implement selected areas | Honor the scoped request's areas, changes and preservation constraints; report handoff progress with its exact requestId, never whole-page completion |
 
 ## Execution Steps
 

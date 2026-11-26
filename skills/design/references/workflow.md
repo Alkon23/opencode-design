@@ -249,3 +249,30 @@ The canvas marks the chosen proposal, shows progress, and offers comparison.
 
 Use `design_canvas` actions `list`, `open`, and `stop` to manage the canvas.
 Neither choosing nor handing off a proposal commits changes.
+
+### Implement only selected areas
+
+In the canvas choose **Select areas**, click an element, and choose **Add selected
+element to implementation scope**. Repeat for up to 10 areas in the same proposal.
+Use **Review areas** to remove selections, describe changes to implement now and
+what must remain unchanged, then choose **Implement this scope**. This works with
+imported references and generated proposals. To choose a different proposal or a
+new revision, clear the old selection first. Drafts are local to the open canvas.
+
+The canvas validates unique selectors/excerpts in the current preview; the server
+also checks the artboard's source revision. A stale selection must be reselected,
+not silently retargeted. Automatic visual-diff selection is not included.
+
+Read the scoped handoff and verify its source revision and selected areas before
+mapping them into the real stack. Surrounding UI is context only. Implement only
+the requested changes, preserving unselected UI and deferred changes. Ask before
+shared-component/global-style changes that affect other areas. Do not apply or
+resolve unrelated feedback or promote preview tokens without explicit approval.
+
+Report progress with `design_canvas` action `handoff`, the artboard `target`, and
+the exact `requestId` from the scoped handoff. Never omit `requestId` or report
+whole-page completion for a partial request. Requests are stored independently in
+`.design/<slug>/implementation-scopes.json`; **Review areas** includes history and
+**Refresh progress**. `design_canvas` action `list` also lists their IDs and states.
+The Design agent instead captures the exact scope in linked specifications and
+does not report production implementation progress.

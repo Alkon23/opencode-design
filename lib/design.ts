@@ -4,6 +4,7 @@ import { createDesignCommentStore, createSystemCommentStore, DesignCommentsError
 import { readSystemState } from "./design-system.ts";
 import { designPagePrompt, type DesignPageRequest } from "./design-pages.ts";
 import { createDesignHandoffStore, DesignHandoffsError, sendDesignHandoff, type DesignHandoff, type DesignHandoffDelivery, type DesignHandoffStatus } from "./design-handoffs.ts";
+import { createDesignScopeStore, designScopeMessage } from "./design-scopes.ts";
 import { openInBrowser, type OpenInBrowserResult } from "./design-open-browser.ts";
 import { detectDesignSources, staleDesignSources } from "./design-sources.ts";
 
@@ -262,6 +263,7 @@ export function createDesignCanvas(deliver: (message: DesignSessionContent, comm
 				sessionID: deps.sessionID,
 				onSync: deps.onSync,
 				onPage: async (page) => deliver([{ type: "text", text: designPagePrompt(page) }], undefined, page),
+				onImplementScope: async (slug, request) => deliver(designScopeMessage(slug, request)),
 				onImplementMany: async (targets) => {
 					const plans = await Promise.all(targets.map(({ slug, file }) => planDesignImplement(cwd, `${slug}/${file}`)));
 					for (const plan of plans) if (plan.kind === "refuse") throw new Error(plan.notice.message);
@@ -408,6 +410,7 @@ export type DesignToolParams = {
 	status?: string;
 	note?: string;
 	previewUrl?: string;
+	requestId?: string;
 };
 /** How many design source paths list names; `total` still counts them all. */
 const LISTED_DESIGN_SOURCES = 20;
@@ -445,6 +448,8 @@ type ListedDesign = {
 	chosen?: string | null;
 	handoffs?: Record<string, DesignHandoff>;
 	handoffsError?: string;
+	scopes?: Awaited<ReturnType<ReturnType<typeof createDesignScopeStore>["list"]>>;
+	scopesError?: string;
 };
 
 async function listDesignTool(cwd: string, canvas: DesignCanvas): Promise<DesignToolResult> {
@@ -470,6 +475,10 @@ async function listDesignTool(cwd: string, canvas: DesignCanvas): Promise<Design
 			design.handoffsError = error instanceof Error ? error.message : String(error);
 		}
 		designs.push(design);
+		try {
+			const scopes = await createDesignScopeStore(designRoot).list(slug);
+			if (scopes.length) design.scopes = scopes;
+		} catch (error) { design.scopesError = error instanceof Error ? error.message : String(error); }
 	}
 	const systemBoard = hasSystemBoard(cwd);
 	const url = canvas.url();
@@ -479,6 +488,8 @@ async function listDesignTool(cwd: string, canvas: DesignCanvas): Promise<Design
 		if (design.parent) lines.push(`  Reference: .design/${design.parent.slug}/${design.parent.file}`);
 		if (design.chosen) lines.push(`  Chosen: ${design.chosen} (the other artboards are alternatives)`);
 		if (design.handoffsError) lines.push(`  handoffs.json cannot be read: ${design.handoffsError}`);
+		if (design.scopesError) lines.push(`  Scoped requests cannot be read: ${design.scopesError}`);
+		for (const scope of design.scopes ?? []) lines.push(`  Scoped request ${scope.id}: ${scope.file} (${scope.status}${scope.queued && scope.status === "sent" ? ", queued" : ""}); ${scope.areas.length} areas. Details: .design/${design.slug}/implementation-scopes.json. Not whole-page progress.`);
 		for (const artboard of design.artboards) {
 			const entry = design.handoffs && Object.hasOwn(design.handoffs, artboard.file) ? design.handoffs[artboard.file] : undefined;
 			lines.push(`  - ${artboard.file}: ${artboard.title}${entry ? ` (${handoffState(entry)})` : ""}`);
@@ -519,6 +530,10 @@ async function handoffTool(cwd: string, params: DesignToolParams): Promise<Desig
 	const resolved = resolveDesignTarget(cwd, params.target ?? "", "report on");
 	if (resolved.kind === "refuse") throw new Error(resolved.notice.message);
 	const { slug, artboard } = resolved;
+	if (params.requestId !== undefined) {
+		const request = await createDesignScopeStore(join(cwd, ".design")).progress(slug, artboard.file, params.requestId, status, params.note, params.previewUrl);
+		return { texts: [`Scoped request ${request.id}: ${request.status}. Whole-page progress is unchanged.`], details: { target: `${slug}/${artboard.file}`, warnings: [] } };
+	}
 	const store = createDesignHandoffStore(join(cwd, ".design"));
 	const handoff = await store.setStatus(slug, artboard.file, status, { note: params.note, previewUrl: params.previewUrl }).catch((error: unknown) => { throw handoffsProblem(slug, error); });
 	const { chosen } = await store.read(slug).catch((error: unknown) => { throw handoffsProblem(slug, error); });
@@ -530,6 +545,7 @@ async function handoffTool(cwd: string, params: DesignToolParams): Promise<Desig
 
 /** Canvas actions without injecting another user prompt into the current run. */
 export async function runDesignTool(cwd: string, params: DesignToolParams, canvas: DesignCanvas): Promise<DesignToolResult> {
+	if (params.requestId !== undefined && params.action !== "handoff") throw new Error("requestId is only valid for scoped handoff progress.");
 	if (params.action === "handoff") return handoffTool(cwd, params);
 	if (params.action === "list") return listDesignTool(cwd, canvas);
 	if (params.action === "stop") {

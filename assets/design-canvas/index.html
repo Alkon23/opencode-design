@@ -42,6 +42,8 @@
 		<button type="button" id="gd-send-all" disabled>Send feedback (0)</button>
 		<button type="button" id="gd-implement-selected" disabled>Implement selected (0)</button>
 		<button type="button" id="gd-clear-selection" disabled>Clear selection</button>
+		<button type="button" id="gd-select-areas">Select areas</button>
+		<button type="button" id="gd-review-scope">Review areas (0)</button>
 		<button type="button" id="gd-panel-toggle" class="gd-toggle" aria-pressed="true" aria-controls="gd-panel">Comments</button>
 		<p id="gd-status" class="gd-status" role="status" aria-live="polite"></p>
 	</header>
@@ -79,6 +81,23 @@
 		</section>
 	</div>
 	<div id="gd-toast" class="gd-toast" role="status" aria-live="polite" hidden></div>
+	<dialog id="gd-scope-dialog" class="gd-discard-dialog" aria-labelledby="gd-scope-title" hidden>
+		<form id="gd-scope-form">
+			<h2 id="gd-scope-title">Implement selected areas</h2>
+			<p id="gd-scope-reference"></p>
+			<p>The rest of the page is context only. Whole-page implementation remains separate.</p>
+			<ol id="gd-scope-areas"></ol>
+			<label for="gd-scope-changes">Changes to implement now</label>
+			<textarea id="gd-scope-changes" rows="4" maxlength="2000" required placeholder="Implement this section, or only its layout and spacing; defer its colors and typography."></textarea>
+			<label for="gd-scope-preserve">Keep unchanged</label>
+			<textarea id="gd-scope-preserve" rows="3" maxlength="2000" required>All unselected UI, existing behavior, and shared styles outside this scope.</textarea>
+			<p id="gd-scope-message" role="status" aria-live="polite"></p>
+			<div class="gd-popover-actions"><button type="button" id="gd-scope-close">Close</button><button type="button" id="gd-scope-clear">Clear areas</button><button type="submit" id="gd-scope-send">Implement this scope</button></div>
+			<h3>Scoped request history</h3>
+			<button type="button" id="gd-scope-refresh">Refresh progress</button>
+			<ol id="gd-scope-history"></ol>
+		</form>
+	</dialog>
 	<dialog id="gd-discard-dialog" class="gd-discard-dialog" aria-labelledby="gd-discard-title" aria-describedby="gd-discard-description" hidden>
 		<h2 id="gd-discard-title">Discard proposal?</h2>
 		<p id="gd-discard-reference"></p>
@@ -111,6 +130,7 @@
 				</select>
 			</label>
 			<label class="gd-visually-hidden" for="gd-popover-text">Comment</label>
+			<button type="button" id="gd-add-area">Add selected element to implementation scope</button>
 			<textarea id="gd-popover-text" rows="4" maxlength="2000" required placeholder="What should change?"></textarea>
 			<div class="gd-shot">
 				<input type="file" id="gd-shot-input" accept="image/png,image/jpeg,image/webp,image/gif" tabindex="-1" aria-hidden="true" hidden>

@@ -10,6 +10,7 @@
 
 	if (window.parent === window) return;
 	const MAX_SELECTOR = 500;
+	const revision = document.currentScript?.dataset.revision || "";
 	const MAX_EXCERPT = 300;
 	const MARK = "data-gd-inspector";
 	const MAX_PINS = 500;
@@ -188,6 +189,18 @@
 		else if (event.data.type === "gd:pins") setPins(event.data.pins);
 		else if (event.data.type === "gd:highlight") highlight(event.data.id);
 		else if (event.data.type === "gd:focus") focused = event.data.enabled === true;
+		else if (event.data.type === "gd:validate-scope") {
+			const areas = event.data.areas;
+			let valid = event.data.revision === revision && Array.isArray(areas) && areas.length > 0 && areas.length <= 10;
+			if (valid) for (const area of areas) {
+				try {
+					if (typeof area.selector !== "string" || area.selector.length > MAX_SELECTOR) { valid = false; break; }
+					const matches = document.querySelectorAll(area.selector);
+					if (matches.length !== 1 || excerptOf(matches[0]) !== area.excerpt) { valid = false; break; }
+				} catch { valid = false; break; }
+			}
+			post({ type: "gd:scope-validation", id: event.data.id, valid });
+		}
 		else if (event.data.type === "gd:pick-at") {
 			if (enabled) pick(elementAt(event.data));
 		} else if (event.data.type === "gd:hover-at") {
@@ -207,6 +220,7 @@
 		const rect = element.getBoundingClientRect();
 		post({
 			type: "gd:pick",
+			...(revision ? { revision } : {}),
 			selector: cssSelector(element),
 			excerpt: excerptOf(element),
 			rect: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },

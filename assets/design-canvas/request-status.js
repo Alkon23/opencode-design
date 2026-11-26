@@ -19,6 +19,7 @@ window.createDesignRequestToasts = function ({ container, read, refresh, reportE
 			const element = document.createElement("div");
 			element.className = "gd-request-toast";
 			const icon = document.createElement("span");
+			icon.className = "gd-request-icon";
 			icon.setAttribute("aria-hidden", "true");
 			const content = document.createElement("div");
 			content.className = "gd-request-content";
@@ -39,7 +40,7 @@ window.createDesignRequestToasts = function ({ container, read, refresh, reportE
 		card.exit?.cancel();
 		card.exit = null;
 		card.element.className = `gd-request-toast gd-request-${status}`;
-		card.icon.className = `gd-request-icon${status === "working" ? " gd-request-spinner" : ""}`;
+		card.icon.hidden = status === "working";
 		card.icon.textContent = status === "completed" ? "✓" : status === "queued" ? "◷" : status === "working" ? "" : "!";
 		card.title.textContent = labels[status];
 		card.body.textContent = status === "queued" ? "Waiting for the agent" : status === "completed" ? "Updated designs are ready." : request.body;

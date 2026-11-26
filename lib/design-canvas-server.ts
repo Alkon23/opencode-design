@@ -1,4 +1,5 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createDesignScopeStore, validateDesignScope, type DesignScopeRequest } from "./design-scopes.ts";
 import { watch, type FSWatcher } from "node:fs";
 import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { open, readFile, realpath, stat, lstat, rename, unlink, mkdir } from "node:fs/promises";
@@ -112,6 +113,7 @@ export type DesignCanvasServerOptions = {
 	onPage?: (request: DesignPageRequest) => Promise<unknown>;
 	onSync?: (requestID: string) => Promise<unknown>;
 	onImplementMany?: (targets: DesignImplementRequest[]) => DesignHandoffDelivery | Promise<DesignHandoffDelivery>;
+	onImplementScope?: (slug: string, request: DesignScopeRequest) => Promise<DesignHandoffDelivery>;
 	initialSlug?: string;
 	randomToken?: () => string;
 };
@@ -647,7 +649,7 @@ export async function startDesignCanvasServer(options: DesignCanvasServerOptions
 			await handle.close();
 		}
 		const body = type.startsWith("text/html")
-			? injectInspector(content.toString("utf8"), `<script src="${escapeHtml(base)}assets/inspector.js"></script>`)
+			? injectInspector(content.toString("utf8"), `<script src="${escapeHtml(base)}assets/inspector.js" data-revision="${createHash("sha256").update(content.toString("utf8")).digest("hex")}"></script>`)
 			: content;
 		raw(res, body, { "Content-Type": type, "Content-Security-Policy": artboardCsp(String(req.headers.host)) });
 	}
@@ -859,6 +861,16 @@ export async function startDesignCanvasServer(options: DesignCanvasServerOptions
 		reply(res, 200, { ok: true, comment: updated[0] });
 	}
 
+	async function removeComment(req: IncomingMessage, res: ServerResponse, slug: string, id: string, system = false): Promise<void> {
+		await readJsonObject(req, true);
+		return exclusive(slug, async () => {
+			const result = await (system ? systemStore : store).removeUnsent(slug, id).catch(storeFailure);
+			if (result === "not-found") throw new HttpError(404, "not-found");
+			if (result === "already-sent") throw new HttpError(409, "already-sent", { error: "already-sent", reason: "This comment was already sent." });
+			reply(res, 200, { ok: true });
+		}, system);
+	}
+
 	function broadcast(chunk: string): void {
 		for (const client of clients) client.write(chunk);
 	}
@@ -1040,6 +1052,21 @@ export async function startDesignCanvasServer(options: DesignCanvasServerOptions
 				reply(res, 202, { ok: true, queued: delivery?.queued === true, targets });
 			} catch (error) { throw new HttpError(500, "implementation-failed", { error: "implementation-failed", reason: error instanceof Error ? error.message : "Unable to send selection" }); }
 		};
+		if (rest.length === 4 && rest[0] === "api" && rest[1] === "designs" && rest[3] === "implementation-scopes") return async (req, res) => {
+			const slug = safeSegment(rest[2]);
+			if (!slug || !SLUG.test(slug)) throw new HttpError(400, "invalid-design");
+			if (!options.onImplementScope) throw new HttpError(501, "scoped-implementation-unavailable");
+			const body = await readJsonObject(req);
+			let input;
+			try { input = validateDesignScope(body); }
+			catch (error) { throw new HttpError(400, "invalid-scope", { error: "invalid-scope", reason: String(error) }); }
+			if (!(await readManifest(slug)).artboards.some(board => board.file === input.file)) throw new HttpError(400, "invalid-file");
+			try {
+				if (body.requestId !== undefined && typeof body.requestId !== "string") throw new Error("Invalid scoped request ID");
+				const request = await createDesignScopeStore(designRoot).send(slug, input, request => options.onImplementScope!(slug, request), body.requestId as string | undefined);
+				reply(res, 202, { ok: true, request });
+			} catch (error) { throw new HttpError(409, "scoped-implementation-failed", { error: "scoped-implementation-failed", reason: error instanceof Error ? error.message : String(error) }); }
+		};
 		if (rest.length === 4 && rest[0] === "api" && rest[1] === "designs" && (rest[3] === "pages" || rest[3] === "variations")) {
 			const slug = safeSegment(rest[2]);
 			return slug && SLUG.test(slug) ? (req, res) => requestPage(req, res, slug, rest[3] === "variations") : undefined;
@@ -1049,6 +1076,7 @@ export async function startDesignCanvasServer(options: DesignCanvasServerOptions
 			if (rest.length === 4 && rest[3] === "send-all") return (req, res) => sendAll(req, res, "", true);
 			const id = rest[3] && safeSegment(rest[3]);
 			if (rest.length === 5 && rest[4] === "status" && id && isDesignCommentId(id)) return (req, res) => changeStatus(req, res, "", id, true);
+			if (rest.length === 5 && rest[4] === "remove" && id && isDesignCommentId(id)) return (req, res) => removeComment(req, res, "", id, true);
 		}
 		if (rest.length === 4 && rest[0] === "api" && rest[1] === "designs" && rest[3] === "implement") {
 			const slug = safeSegment(rest[2]);
@@ -1058,15 +1086,23 @@ export async function startDesignCanvasServer(options: DesignCanvasServerOptions
 		const slug = safeSegment(rest[2]);
 		if (!slug || !SLUG.test(slug)) return undefined;
 		if (rest.length === 5 && rest[4] === "send-all") return (req, res) => sendAll(req, res, slug);
-		if (rest.length === 6 && rest[5] === "status") {
+		if (rest.length === 6) {
 			const id = safeSegment(rest[4]);
-			return id && isDesignCommentId(id) ? (req, res) => changeStatus(req, res, slug, id) : undefined;
+			if (!id || !isDesignCommentId(id)) return undefined;
+			if (rest[5] === "status") return (req, res) => changeStatus(req, res, slug, id);
+			if (rest[5] === "remove") return (req, res) => removeComment(req, res, slug, id);
 		}
 		return undefined;
 	}
 
 	/** GET route table over raw (still encoded) segments after the token. */
 	function route(rest: string[]): Handler | undefined {
+		if (rest.length === 5 && rest[0] === "api" && rest[1] === "designs" && rest[3] === "implementation-scopes" && rest[4] === "history") return async (_req, res) => {
+			const slug = safeSegment(rest[2]);
+			if (!slug || !SLUG.test(slug)) throw new HttpError(400, "invalid-design");
+			await readManifest(slug);
+			reply(res, 200, { requests: await createDesignScopeStore(designRoot).list(slug) });
+		};
 		if (rest.length === 2 && rest[0] === "api" && rest[1] === "session-status") {
 			return async (_req, res) => {
 				const doc = await status.read();

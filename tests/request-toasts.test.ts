@@ -74,13 +74,18 @@ test("quiet stack hides review/history and preserves individual cards through qu
 	await h.load(1, [request("a", "working"), request("b", "queued")]);
 	const [a, b] = h.container.children;
 	assert.equal(title(a), "Working");
+	assert.equal(a.children[0].hidden, true, "the lower bar is the only loading indicator");
 	assert.equal(a.children[1].children[2].hidden, false);
 	assert.equal(title(b), "Request queued");
+	assert.equal(b.children[0].hidden, false);
 	assert.equal(b.children[1].children[2].hidden, true);
 	await h.load(2, [request("a", "completed"), request("b", "working")]);
 	assert.equal(h.container.children[1], b, "pickup updates the same DOM card");
 	assert.equal(title(b), "Working");
+	assert.equal(b.children[0].hidden, true);
 	assert.equal(title(a), "Request completed");
+	assert.equal(a.children[0].hidden, false);
+	assert.equal(a.children[0].textContent, "✓");
 	assert.equal(h.refreshes, 1);
 	const timer = [...h.timers.values()][0];
 	assert.equal(timer.ms, 1000);

@@ -31,6 +31,7 @@ const canvasInput = {
     action: { type: "string", enum: ["list", "open", "stop", "implement", "handoff"] },
     slug: { type: "string" }, target: { type: "string" },
     status: { type: "string", enum: ["in_progress", "implemented"] },
+    requestId: { type: "string", description: "For scoped handoff progress: the exact scoped request ID. Omit only for whole-page progress." },
     note: { type: "string", maxLength: 1000 }, previewUrl: { type: "string", maxLength: 2048 },
   },
 } as const;
