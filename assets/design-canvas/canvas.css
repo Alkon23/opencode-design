@@ -6,11 +6,13 @@
 	--gd-border: #3a3b40;
 	--gd-text: #ececee;
 	--gd-muted: #a9abb2;
-	--gd-accent: #8ab4ff;
-	--gd-accent-text: #0b1220;
+	--gd-accent: #e7b83d;
+	--gd-accent-hover: #f0c857;
+	--gd-accent-text: #121714;
+	accent-color: var(--gd-accent);
 	--gd-danger: #ff9b9b;
-	--gd-focus: #ffd479;
-	--gd-pin: #8ab4ff;
+	--gd-focus: var(--gd-accent-hover);
+	--gd-pin: var(--gd-accent);
 	--gd-pin-resolved: #7d8a7f;
 	--gd-success: #9be0a8;
 	font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
@@ -122,7 +124,7 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, .gd-viewport
 	text-overflow: ellipsis;
 }
 
-.gd-nav-mode.gd-using { color: var(--gd-accent); font-weight: 600; }
+.gd-nav-mode.gd-using { color: var(--gd-accent-hover); font-weight: 600; }
 
 .gd-status {
 	margin: 0 0 0 auto;
@@ -322,7 +324,7 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, .gd-viewport
 .gd-shield[hidden] { display: none; }
 
 .gd-shield:hover, .gd-shield:focus-visible {
-	background: rgba(138, 180, 255, 0.06);
+	background: rgba(231, 184, 61, 0.06);
 	box-shadow: inset 0 0 0 calc(2px * var(--gd-inv-zoom, 1)) var(--gd-accent);
 }
 
@@ -375,6 +377,12 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, .gd-viewport
 
 .gd-back[hidden] { display: none; }
 
+:is(.gd-toggle[aria-pressed="true"], .gd-primary, .gd-choice-chosen, .gd-back):enabled:hover {
+	background: var(--gd-accent-hover);
+	border-color: var(--gd-accent-hover);
+	color: var(--gd-accent-text);
+}
+
 /* Pins live in the transformed world, so they follow pan and zoom; the inverse scale keeps their size. */
 .gd-pins {
 	position: absolute;
@@ -388,7 +396,7 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, .gd-viewport
 	min-height: 26px;
 	padding: 0 6px;
 	border-radius: 13px 13px 13px 2px;
-	border: 2px solid #0b1220;
+	border: 2px solid var(--gd-accent-text);
 	background: var(--gd-pin);
 	color: var(--gd-accent-text);
 	font-weight: 700;
@@ -400,7 +408,7 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, .gd-viewport
 }
 
 .gd-pin[data-status="resolved"] { background: var(--gd-pin-resolved); opacity: 0.75; }
-.gd-pin.gd-pin-active { background: var(--gd-focus); opacity: 1; }
+.gd-pin.gd-pin-active { background: var(--gd-focus); outline: 2px solid var(--gd-focus); opacity: 1; }
 
 .gd-radio {
 	display: inline-flex;
@@ -433,7 +441,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 }
 
 .gd-filter { margin-bottom: 8px; }
-.gd-filter button[aria-pressed="true"] { border-color: var(--gd-accent); color: var(--gd-accent); }
+.gd-filter button[aria-pressed="true"] { border-color: var(--gd-accent); color: var(--gd-accent-hover); }
 
 .gd-panel-empty { color: var(--gd-muted); margin: 8px 0; }
 

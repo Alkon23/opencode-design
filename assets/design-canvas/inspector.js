@@ -30,7 +30,7 @@
 			pointerEvents: "none",
 			zIndex: "2147483647",
 			border: `2px solid ${color}`,
-			background: "rgba(138, 180, 255, 0.12)",
+			background: "rgba(231, 184, 61, 0.12)",
 			borderRadius: "2px",
 			display: "none",
 			margin: "0",
@@ -40,8 +40,9 @@
 	}
 
 	// Attached to <html>, not <body>, so body child positions (and selectors) stay unchanged.
-	const hoverBox = makeBox("#8ab4ff");
-	const selectedBox = makeBox("#ffd479");
+	const hoverBox = makeBox("#e7b83d");
+	const selectedBox = makeBox("#f0c857");
+	selectedBox.style.borderStyle = "dashed";
 
 	function place(box, element) {
 		if (!element || !element.isConnected) {
