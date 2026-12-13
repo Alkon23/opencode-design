@@ -64,7 +64,7 @@ restyling anything. Existing designs and the source export stay untouched.
 
 Comment on the imported copy or use **+** to create a connected page. Use the
 **refresh-icon button** beside **+** to generate variations of the **same page**:
-optionally describe changes and choose 3–12 proposals (default 3). Variations are
+optionally describe changes and choose 1–12 proposals (default 3). Variations are
 shown in a connected child panel linked to the exact reference proposal; the
 reference and earlier proposals remain unchanged. Both buttons create children:
 **+** designs a different page; **refresh** explores the same page.

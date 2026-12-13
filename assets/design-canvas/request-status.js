@@ -25,25 +25,43 @@ window.createDesignRequestToasts = function ({ container, read, refresh, reportE
 			content.className = "gd-request-content";
 			const title = document.createElement("strong");
 			const body = document.createElement("small");
+			const dismiss = document.createElement("button");
+			dismiss.type = "button";
+			dismiss.className = "gd-request-dismiss";
+			dismiss.textContent = "×";
+			dismiss.setAttribute("aria-label", "Dismiss question reminder");
+			dismiss.onclick = () => {
+				card.dismissed = card.formID;
+				body.hidden = dismiss.hidden = true;
+			};
 			const track = document.createElement("div");
 			track.className = "gd-request-track";
 			track.setAttribute("aria-hidden", "true");
 			track.append(document.createElement("i"));
 			content.append(title, body, track);
-			element.append(icon, content);
+			element.append(icon, content, dismiss);
 			container.append(element);
-			card = { element, icon, title, body, track, timer: null, exit: null };
+			card = { element, icon, title, body, track, dismiss, timer: null, exit: null };
 			cards.set(request.id, card);
 			animate(element, [{ transform: "translateX(32px)", opacity: 0 }, { transform: "translateX(0)", opacity: 1 }], 220);
 		}
 		clearTimeout(card.timer);
 		card.exit?.cancel();
 		card.exit = null;
+		// Waiting is still active work; only the host can complete the request.
+		const formID = status === "working" && request.pendingFormIDs?.at(-1);
+		if (formID && formID === card.formID) return card;
+		if (formID !== card.formID) card.dismissed = null;
+		card.formID = formID;
+		card.dismiss.hidden = !formID || card.dismissed === formID;
+		card.body.hidden = Boolean(formID && card.dismissed === formID);
+		if (formID) status = "waiting";
 		card.element.className = `gd-request-toast gd-request-${status}`;
 		card.icon.hidden = status === "working";
 		card.icon.textContent = status === "completed" ? "✓" : status === "queued" ? "◷" : status === "working" ? "" : "!";
-		card.title.textContent = labels[status];
-		card.body.textContent = status === "queued" ? "Waiting for the agent" : status === "completed" ? "Updated designs are ready." : request.body;
+		card.title.textContent = formID ? "Waiting for your input" : labels[status];
+		card.body.textContent = formID ? "Answer the agent’s questions in your OpenCode session to continue."
+			: status === "queued" ? "Waiting for the agent" : status === "completed" ? "Updated designs are ready." : request.body;
 		card.track.hidden = status !== "working";
 		return card;
 	}

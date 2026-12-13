@@ -412,8 +412,9 @@ export async function setupDesign(ctx: Context, deps: DesignPluginDeps = {}): Pr
   // Closing a terminal tab is not session shutdown: the shared service still owns it.
   // Explicit stop, session move/deletion, and plugin unload release the server.
   const events = (async () => {
-    for await (const event of ctx.event.subscribe({ types: ["session.deleted", "session.moved", "session.inbox.delivered", "session.inbox.cancelled", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted", "session.tool.called"], signal: controller.signal })) {
-      const { sessionID } = event.data;
+    for await (const event of ctx.event.subscribe({ types: ["session.deleted", "session.moved", "session.inbox.delivered", "session.inbox.cancelled", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted", "session.tool.called",
+      "form.created", "form.replied", "form.cancelled"], signal: controller.signal })) {
+      const sessionID = (event.type === "form.created" ? event.data.form.sessionID : event.data.sessionID) as SessionID;
       const entry = entries.get(sessionID);
       const directory = tracked.get(sessionID) ?? (entry?.canvas.url() ? entry.directory : undefined);
       if (!entry && !directory) continue;
@@ -424,7 +425,9 @@ export async function setupDesign(ctx: Context, deps: DesignPluginDeps = {}): Pr
           tracked.delete(sessionID);
           await exclusive(sessionID, () => stop(sessionID));
         } else if (status) {
-          if (event.type === "session.inbox.delivered") await status.pickup(sessionID, event.data.inboxID);
+          if (event.type === "form.created") await status.question(sessionID, event.data.form.id, true);
+          else if (event.type === "form.replied" || event.type === "form.cancelled") await status.question(sessionID, event.data.id, false);
+          else if (event.type === "session.inbox.delivered") await status.pickup(sessionID, event.data.inboxID);
           else if (event.type === "session.inbox.cancelled") await status.cancel(sessionID, event.data.inboxID);
           else if (event.type === "session.execution.succeeded") await status.finish(sessionID, "completed", "Updated designs are ready.");
           else if (event.type === "session.execution.failed") await status.finish(sessionID, "failed", "The agent could not complete this request.");

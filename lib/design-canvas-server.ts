@@ -777,7 +777,7 @@ export async function startDesignCanvasServer(options: DesignCanvasServerOptions
 	async function requestPage(req: IncomingMessage, res: ServerResponse, slug: string, variations = false): Promise<void> {
 		const body = await readJsonObject(req);
 		if (!options.onPage) throw new HttpError(501, "page-generation-unavailable");
-		if (typeof body.id !== "string" || !PAGE_REQUEST_ID.test(body.id) || typeof body.brief !== "string" || (!variations && !body.brief.trim()) || body.brief.length > 4000 || !Number.isInteger(body.count ?? 3) || Number(body.count ?? 3) < 3 || Number(body.count ?? 3) > 12) throw new HttpError(400, "invalid-page-request");
+		if (typeof body.id !== "string" || !PAGE_REQUEST_ID.test(body.id) || typeof body.brief !== "string" || (!variations && !body.brief.trim()) || body.brief.length > 4000 || !Number.isInteger(body.count ?? 3) || Number(body.count ?? 3) < (variations ? 1 : 3) || Number(body.count ?? 3) > 12) throw new HttpError(400, "invalid-page-request");
 		const manifest = await readManifest(slug);
 		if (typeof body.file !== "string" || !manifest.artboards.some((board) => board.file === body.file) || !(await resolveInside(slug, relativeSegments(body.file) ?? []))) throw new HttpError(400, "invalid-reference");
 		try {

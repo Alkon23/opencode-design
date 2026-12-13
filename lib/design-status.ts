@@ -8,6 +8,7 @@ export type DesignRequest = {
 	status: RequestStatus;
 	body: string;
 	commentIDs: string[];
+	pendingFormIDs?: string[];
 	updatedAt: string;
 };
 type StatusDocument = { version: 1; revision: number; sessions: string[]; requests: DesignRequest[] };
@@ -29,6 +30,7 @@ export function createDesignStatusStore(designRoot: string) {
 			!Array.isArray(doc.requests) || !doc.requests.every(r => r && typeof r.id === "string" &&
 				typeof r.sessionID === "string" && doc.sessions.includes(r.sessionID) && statuses.has(r.status) &&
 				typeof r.body === "string" && r.body.length <= 300 && typeof r.updatedAt === "string" &&
+				(r.pendingFormIDs === undefined || (Array.isArray(r.pendingFormIDs) && r.pendingFormIDs.every(id => typeof id === "string"))) &&
 				Number.isFinite(Date.parse(r.updatedAt)) && Array.isArray(r.commentIDs) && r.commentIDs.every(id => typeof id === "string")) ||
 			new Set(doc.requests.map(r => JSON.stringify([r.sessionID, r.id]))).size !== doc.requests.length) throw invalid();
 		return doc;
@@ -52,6 +54,7 @@ export function createDesignStatusStore(designRoot: string) {
 	function set(request: DesignRequest, status: RequestStatus, body?: string) {
 		if (request.status === status && (body === undefined || body === request.body)) return;
 		request.status = status;
+		if (status !== "working") delete request.pendingFormIDs;
 		if (body !== undefined) request.body = body.slice(0, 300);
 		request.updatedAt = new Date().toISOString();
 	}
@@ -93,6 +96,15 @@ export function createDesignStatusStore(designRoot: string) {
 		cancel: (sessionID: string, id: string) => update(doc => {
 			const request = doc.requests.find(r => r.sessionID === sessionID && r.id === id);
 			if (request && !terminal(request)) set(request, "cancelled", "Request cancelled.");
+		}),
+		question: (sessionID: string, formID: string, pending: boolean) => update(doc => {
+			const request = doc.requests.find(r => r.sessionID === sessionID && r.status === "working");
+			if (!request || Boolean(request.pendingFormIDs?.includes(formID)) === pending) return;
+			const ids = request.pendingFormIDs ?? [];
+			if (pending) request.pendingFormIDs = [...ids, formID];
+			else if (ids.length === 1) delete request.pendingFormIDs;
+			else request.pendingFormIDs = ids.filter(id => id !== formID);
+			request.updatedAt = new Date().toISOString();
 		}),
 		progress: (sessionID: string, body: string) => update(doc => {
 			for (const r of doc.requests) if (r.sessionID === sessionID && r.status === "working") set(r, "working", body);

@@ -7,6 +7,7 @@ class Element {
 	className = "";
 	textContent = "";
 	hidden = false;
+	onclick?: () => void;
 	children: Element[] = [];
 	parent?: Element;
 	append(...nodes: Element[]) { for (const node of nodes) { node.parent = this; this.children.push(node); } }
@@ -65,6 +66,30 @@ test("toast stack clips slide-in horizontal overflow but still scrolls queued re
 	assert.ok(stack);
 	assert.match(stack, /overflow-x:\s*hidden/);
 	assert.match(stack, /overflow-y:\s*auto/);
+});
+
+test("pending questions pause the working card until answered, even after dismissing the reminder", async () => {
+	const h = setup();
+	const working = request("a", "working");
+	const waiting = { ...working, pendingFormIDs: ["one"] };
+	await h.load(1, [waiting]);
+	const [card] = h.container.children;
+	const [, body, track] = card.children[1].children;
+	assert.equal(title(card), "Waiting for your input");
+	assert.match(body.textContent, /OpenCode session/);
+	assert.equal(track.hidden, true);
+	assert.equal(h.timers.size, 0);
+	card.children[2].onclick!();
+	await h.load(2, [waiting]);
+	assert.equal(body.hidden, true);
+	await h.load(3, [{ ...working, pendingFormIDs: ["two"] }]);
+	assert.equal(body.hidden, false);
+	await h.load(4, [working]);
+	assert.equal(h.container.children.length, 1);
+	assert.equal(title(card), "Working");
+	assert.equal(body.textContent, working.body);
+	assert.equal(track.hidden, false);
+	assert.equal(card.children[2].hidden, true);
 });
 
 test("quiet stack hides review/history and preserves individual cards through queue pickup", async () => {

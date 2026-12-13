@@ -732,6 +732,8 @@ test("refresh action requests same-page variations with optional instructions an
   assert.equal(get("gd-page-title").textContent, "Generate same-page variations");
   assert.equal(get("gd-page-brief").required, false);
   assert.equal(get("gd-page-count").value, "3");
+  assert.equal(get("gd-page-count").getAttribute("min"), "1");
+  get("gd-page-count").value = "1";
   get("gd-page-form").dispatch("submit");
   for (let i = 0; i < 5; i++) await flush();
   get("gd-page-form").dispatch("submit");
@@ -739,11 +741,13 @@ test("refresh action requests same-page variations with optional instructions an
   assert.equal(canvas.posts.length, 2);
   assert.deepEqual(canvas.posts[0], canvas.posts[1]);
   assert.equal(canvas.posts[0].url, "/t/api/designs/alpha/variations");
+  assert.equal((canvas.posts[0].body as any).count, 1);
   assert.equal((canvas.posts[0].body as any).brief, "");
   assert.equal((canvas.posts[0].body as any).file, "01-a.html");
   get("gd-page-cancel").dispatch("click");
   withClass(canvas.boards[0].wrapper, "gd-new-page")[0].dispatch("click");
   assert.equal(get("gd-page-brief").required, true, "new page keeps its required brief");
+  assert.equal(get("gd-page-count").getAttribute("min"), "3");
   assert.equal(get("gd-page-title").textContent, "Design a connected page");
 });
 

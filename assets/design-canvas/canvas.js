@@ -1402,6 +1402,7 @@
 		$("gd-page-title").textContent = variations ? "Generate same-page variations" : "Design a connected page";
 		$("gd-page-brief-label").textContent = variations ? "Instructions (optional)" : "New page details";
 		$("gd-page-brief").required = !variations;
+		$("gd-page-count").setAttribute("min", variations ? "1" : "3");
 		$("gd-page-brief").placeholder = variations ? "Try a more compact layout while keeping the same content and app identity." : "Pricing page with annual plans, FAQ, and the same header and footer.";
 		$("gd-page-reference").textContent = `.design/${board.slug}/${board.artboard.file}`;
 		$("gd-page-brief").value = ""; $("gd-page-count").value = "3";
@@ -1425,7 +1426,7 @@
 		if (!draft || draft.busy) return;
 		const brief = $("gd-page-brief").value.trim();
 		const count = Number($("gd-page-count").value);
-		if ((!draft.variations && !brief) || brief.length > 4000 || !Number.isInteger(count) || count < 3 || count > 12) { $("gd-page-message").textContent = draft.variations ? "Choose 3–12 variations and keep instructions within 4000 characters." : "Describe the new page and choose 3–12 proposals."; return; }
+		if ((!draft.variations && !brief) || brief.length > 4000 || !Number.isInteger(count) || count < (draft.variations ? 1 : 3) || count > 12) { $("gd-page-message").textContent = draft.variations ? "Choose 1–12 variations and keep instructions within 4000 characters." : "Describe the new page and choose 3–12 proposals."; return; }
 		// Once attempted, retry the same immutable request; Cancel starts a distinct one.
 		draft.body ??= { id: draft.id, file: draft.board.artboard.file, brief, count };
 		draft.busy = true;

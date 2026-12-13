@@ -85,7 +85,7 @@ writes. Do not mask the error or substitute another design.
 ### Same-page variations
 
 The refresh-icon **Generate variations** button beside **+** opens a dialog with
-optional instructions and 3–12 proposals (default 3). This is not a new-page request.
+optional instructions and 1–12 proposals (default 3). This is not a new-page request.
 Read the exact selected HTML and applicable feedback; retain the page's purpose,
 captured state, meaningful content and app identity while exploring layout/styles.
 Write the request's exact filenames in its reserved child design, preserving that

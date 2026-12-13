@@ -177,7 +177,7 @@ test("same-page variations reserve a connected child without changing the refere
   const url = await open(h);
   const manifestFile = join(h.dirs.a, ".design", "landing", "design.json");
   const before = readFileSync(manifestFile, "utf8");
-  const request = { id: "variant-test", file: "01-calm.html", brief: "", count: 3 };
+  const request = { id: "variant-test", file: "01-calm.html", brief: "", count: 1 };
   h.failPrompt(new Error("Lost admission response"));
   assert.equal((await post(url, "api/designs/landing/variations", request)).status, 500);
   h.failPrompt();
@@ -186,7 +186,8 @@ test("same-page variations reserve a connected child without changing the refere
   assert.equal((await result.json()).slug, "page-variant-test");
   assert.equal(h.prompts[0].id, h.prompts[1].id);
   assert.equal(h.prompts[1].sessionID, "ses_a");
-  assert.match(h.prompts[1].text, /SAME PAGE/);
+  assert.match(h.prompts[1].text, /Create 1 distinct variation of the SAME PAGE/);
+  assert.doesNotMatch(h.prompts[1].text, /variation-variant-test-2.html/);
   assert.match(h.prompts[1].text, /variation-variant-test-1.html/);
   assert.match(h.prompts[1].text, /reserved CHILD \.design\/page-variant-test/);
   assert.match(h.prompts[1].text, /Never append variations to the reference/);
@@ -200,9 +201,9 @@ test("same-page variations reserve a connected child without changing the refere
   assert.equal((await post(url, "api/designs/landing/variations", request)).status, 202);
   assert.equal(h.prompts.length, 2);
   assert.equal((await post(url, "api/designs/landing/variations", { ...request, brief: "changed" })).status, 409);
-  assert.equal((await post(url, "api/designs/landing/pages", { ...request, brief: "New page" })).status, 409);
+  assert.equal((await post(url, "api/designs/landing/pages", { ...request, count: 3, brief: "New page" })).status, 409);
   assert.equal((await post(url, "api/designs/landing/variations", { ...request, id: "unsafe", file: "../escape.html" })).status, 400);
-  assert.equal((await post(url, "api/designs/landing/variations", { ...request, id: "small", count: 2 })).status, 400);
+  assert.equal((await post(url, "api/designs/landing/variations", { ...request, id: "small", count: 0 })).status, 400);
   h.sessions.get("ses_a")!.location.directory = h.dirs.b;
   assert.equal((await post(url, "api/designs/landing/variations", { ...request, id: "moved" })).status, 500);
   assert.equal(h.prompts.length, 2);
@@ -286,6 +287,31 @@ test("canvas status follows native pickup/completion, not prompt admission or co
   assert.ok((await snapshot()).every((r: any) => r.status === "completed"));
   const file = JSON.parse(readFileSync(join(h.dirs.a, ".design", "session-status.json"), "utf8"));
   assert.equal(file.requests.length, 2);
+});
+
+test("only active feedback in the originating session waits for outstanding questions", async t => {
+  const h = await host(t);
+  const url = await open(h);
+  const endpoint = new URL(`/${url.pathname.split("/")[1]}/api/session-status`, url);
+  const pending = async () => (await (await fetch(endpoint)).json()).requests[0].pendingFormIDs;
+  const ask = (id: string, sessionID = "ses_a") => h.emit("form.created", sessionID, { form: { sessionID, id } });
+  await post(url, "api/comments", { ...comment, mode: "send" });
+  await ask("before");
+  await h.emit("session.inbox.delivered", "ses_a", { inboxID: h.prompts.at(-1)!.id });
+  await ask("other", "ses_b");
+  assert.equal(await pending(), undefined);
+  await ask("one");
+  await ask("one");
+  await ask("two");
+  await h.emit("session.tool.called", "ses_a");
+  assert.deepEqual(await pending(), ["one", "two"]);
+  await h.emit("form.replied", "ses_a", { id: "one" });
+  assert.deepEqual(await pending(), ["two"]);
+  await h.emit("form.cancelled", "ses_a", { id: "two" });
+  assert.equal(await pending(), undefined);
+  await ask("three");
+  await h.emit("session.execution.interrupted", "ses_a");
+  assert.equal(await pending(), undefined);
 });
 
 test("reopening after plugin reload reconciles pending work and durable native idle outcomes", async t => {
