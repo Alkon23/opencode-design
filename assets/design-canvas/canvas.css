@@ -94,6 +94,49 @@ select {
 	max-width: 28ch;
 }
 
+@supports (appearance: base-select) and selector(::picker(select)) {
+	#gd-design, #gd-design::picker(select) {
+		appearance: base-select;
+	}
+
+	#gd-design > button {
+		display: contents;
+	}
+
+	#gd-design selectedcontent {
+		min-width: 0;
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	#gd-design::picker(select) {
+		max-width: calc(100vw - 24px);
+		background: var(--gd-stage);
+		border: 1px solid var(--gd-border);
+		border-radius: 6px;
+	}
+
+	#gd-design option {
+		padding: 6px 8px;
+		white-space: normal;
+		overflow-wrap: anywhere;
+	}
+
+	#gd-design option:checked {
+		background: var(--gd-accent);
+		color: var(--gd-accent-text);
+	}
+
+	#gd-design option:not(:checked):hover {
+		background: color-mix(in srgb, var(--gd-accent-hover) 22%, var(--gd-stage));
+	}
+
+	#gd-design option:checked:hover {
+		background: var(--gd-accent-hover);
+	}
+}
+
 button:focus-visible, select:focus-visible, textarea:focus-visible, .gd-viewport:focus-visible {
 	outline: 2px solid var(--gd-focus);
 	outline-offset: 2px;

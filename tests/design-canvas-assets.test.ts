@@ -541,7 +541,7 @@ test("changing designs closes a general draft and system-only views disable gene
 	assert.equal(get("gd-popover").hidden, true);
 });
 
-test("a click on an artboard's shield enters focus mode at 100% and only that artboard can end it", async () => {
+test("a click on an artboard's shield fits the desktop viewport and only that artboard can end focus", async () => {
 	const canvas = await loadCanvas();
 	assert.equal(canvas.boards.length, 2);
 	const [first, second] = canvas.boards;
@@ -557,8 +557,9 @@ test("a click on an artboard's shield enters focus mode at 100% and only that ar
 
 	first.frame.rect = { left: 120, top: 140, width: 268, height: 201 };
 	click(first.shield!, 200, 200);
-	assert.equal(canvas.zoomLevel.textContent, "100%");
-	assert.match(canvas.world.style.transform, /scale\(1\)$/);
+	assert.equal(canvas.zoomLevel.textContent, "67%");
+	assert.equal(first.frame.style.width, "1440px");
+	assert.equal(first.frame.style.height, "900px");
 	assert.equal(first.shield!.hidden, true, "the focused artboard loses its shield");
 	assert.equal(second.shield!.hidden, false);
 	assert.equal(second.wrapper.inert, true, "the other artboards are inert");
@@ -575,7 +576,7 @@ test("a click on an artboard's shield enters focus mode at 100% and only that ar
 	// gd:exit-focus is accepted only from the focused artboard's own window.
 	canvas.message(second.frame.contentWindow, { type: "gd:exit-focus" });
 	canvas.message({}, { type: "gd:exit-focus" });
-	assert.equal(canvas.zoomLevel.textContent, "100%");
+	assert.equal(canvas.zoomLevel.textContent, "67%");
 	canvas.message(first.frame.contentWindow, { type: "gd:exit-focus" });
 	assert.equal(canvas.world.style.transform, before, "the previous zoom and pan return exactly");
 	assert.equal(canvas.zoomLevel.textContent, zoomBefore);
@@ -584,7 +585,7 @@ test("a click on an artboard's shield enters focus mode at 100% and only that ar
 	assert.equal(canvas.navMode.textContent, "Navigating");
 });
 
-test("a taller artboard is top-aligned and clipped to the viewport while focused, then restored", async () => {
+test("a tall desktop artboard fits in focus without changing its iframe height", async () => {
 	const canvas = await loadCanvas(1600);
 	const [first] = canvas.boards;
 	assert.equal(first.frame.style.height, "1600px");
@@ -592,13 +593,12 @@ test("a taller artboard is top-aligned and clipped to the viewport while focused
 	first.frame.parentElement!.offsetLeft = 480;
 	first.frame.parentElement!.offsetTop = 20;
 	click(first.shield!, 200, 200);
-	// The 700 px viewport keeps a 16 px margin, the 20 px label and a 64 px band for the Back button.
-	assert.equal(first.frame.style.height, "600px");
-	// x centers the 400 px board in 1000 px: 300 - 480; y puts its top 16 + 20 px down: 36 - 20.
-	assert.equal(canvas.world.style.transform, "translate(-180px, 16px) scale(1)");
+	assert.equal(first.frame.style.height, "1600px");
+	// Fit 1600 px into the 600 px available below the label and above the Back button.
+	assert.equal(canvas.world.style.transform, "translate(50px, 29px) scale(0.375)");
 	// Re-centering (window resize, panel toggle) is idempotent.
 	canvas.windowEvent("resize");
-	assert.equal(canvas.world.style.transform, "translate(-180px, 16px) scale(1)");
+	assert.equal(canvas.world.style.transform, "translate(50px, 29px) scale(0.375)");
 	canvas.document.getElementById("gd-back").dispatch("click");
 	assert.equal(first.frame.style.height, "1600px");
 });
@@ -919,8 +919,16 @@ test("device toolbar uses three accessible icon buttons with desktop selected in
 	}
 });
 
-test("device buttons resize every proposal viewport and restore original desktop dimensions", async () => {
-	const canvas = await loadCanvas(500, { "/t/api/system": { exists: true, file: "system.html", width: 1440, height: 900 } });
+test("device buttons enforce desktop minimums and preserve larger authored dimensions", async () => {
+	const canvas = await loadCanvas(500, {
+		"/t/api/system": { exists: true, file: "system.html", width: 1440, height: 900 },
+		"/t/api/designs/alpha": {
+			slug: "alpha", title: "Alpha", artboards: [
+				{ file: "01-a.html", title: "First", width: 400, height: 500 },
+				{ file: "02-b.html", title: "Second", width: 1920, height: 300 },
+			],
+		},
+	});
 	const device = (name: string) => canvas.document.getElementById(`gd-device-${name}`);
 	device("mobile").dispatch("click");
 	assert.equal(device("mobile").getAttribute("aria-pressed"), "true");
@@ -943,10 +951,11 @@ test("device buttons resize every proposal viewport and restore original desktop
 	device("desktop").dispatch("click");
 	assert.equal(device("desktop").getAttribute("aria-pressed"), "true");
 	assert.equal(device("tablet").getAttribute("aria-pressed"), "false");
-	assert.equal(canvas.boards[1].frame.style.width, "400px");
-	assert.equal(canvas.boards[1].wrapper.style.width, "400px");
-	assert.equal(canvas.boards[1].frame.style.height, "500px");
-	assert.equal(canvas.boards[2].frame.style.height, "300px");
+	assert.equal(canvas.boards[1].frame.style.width, "1440px");
+	assert.equal(canvas.boards[1].wrapper.style.width, "1440px");
+	assert.equal(canvas.boards[1].frame.style.height, "900px");
+	assert.equal(canvas.boards[2].frame.style.width, "1920px");
+	assert.equal(canvas.boards[2].frame.style.height, "900px");
 	assert.deepEqual(canvas.posts, [], "device changes never persist manifest edits");
 });
 
@@ -1004,7 +1013,7 @@ test("pan gestures cancel native selection and clean up on cancellation or lost 
 test("a drag over an artboard pans the canvas, and in comment mode a click is routed to the inspector as a pick", async () => {
 	const canvas = await loadCanvas();
 	const [first] = canvas.boards;
-	first.frame.rect = { left: 100, top: 100, width: 200, height: 150 };
+	first.frame.rect = { left: 100, top: 100, width: 720, height: 450 };
 	const before = canvas.world.style.transform;
 	first.shield!.dispatch("pointerdown", { button: 0, pointerId: 1, clientX: 150, clientY: 150 });
 	first.shield!.dispatch("pointermove", { pointerId: 1, clientX: 190, clientY: 170 });
@@ -1015,7 +1024,7 @@ test("a drag over an artboard pans the canvas, and in comment mode a click is ro
 	canvas.document.getElementById("gd-comment").dispatch("click");
 	click(first.shield!, 150, 130);
 	assert.equal(canvas.navMode.textContent, "Navigating", "comment mode picks instead of focusing");
-	// The frame shows a 400x300 artboard at half size: (150-100)/0.5, (130-100)/0.5.
+	// The frame shows a 1440x900 artboard at half size: (150-100)/0.5, (130-100)/0.5.
 	assert.deepEqual(first.frame.contentWindow!.posted.at(-1), { type: "gd:pick-at", x: 100, y: 60 });
 });
 
@@ -1048,7 +1057,7 @@ test("a show event for the same design re-fetches its manifest and reloads its a
 	assert.match(canvas.navMode.textContent, /^Using: First/);
 	await canvas.serverEvent("show", { slug: "alpha" });
 	assert.match(canvas.navMode.textContent, /^Using: First/, "focus stays on the same artboard");
-	assert.equal(canvas.zoomLevel.textContent, "100%");
+	assert.equal(canvas.zoomLevel.textContent, "67%");
 });
 
 test("a show event for another design leaves focus, loads that design and replaces the URL", async () => {
@@ -1299,7 +1308,7 @@ test("Compare shows the artboard and the sandboxed app side by side at the artbo
 	assert.equal(preview.getAttribute("sandbox"), "allow-scripts allow-same-origin allow-forms allow-popups");
 	assert.equal(preview.getAttribute("referrerpolicy"), "no-referrer");
 	assert.equal(preview.src, "http://localhost:5173/login");
-	for (const frame of frames) assert.deepEqual([frame.style.width, frame.style.height], ["400px", "300px"]);
+	for (const frame of frames) assert.deepEqual([frame.style.width, frame.style.height], ["1440px", "900px"]);
 	const link = canvas.document.getElementById("gd-compare-open");
 	assert.equal(link.href, "http://localhost:5173/login");
 	assert.equal(link.getAttribute("rel"), "noopener noreferrer");
@@ -1338,13 +1347,13 @@ test("Compare offers scale to fit when the pair is wider than the window", async
 	const fit = canvas.document.getElementById("gd-compare-fit");
 	const field = canvas.document.getElementById("gd-compare-fit-field");
 	const panes = canvas.document.getElementById("gd-compare-panes");
-	assert.equal(field.hidden, false, "two 400 px boards do not fit in 500 px");
+	assert.equal(field.hidden, false, "two desktop boards do not fit in 500 px");
 	assert.equal(panes.style.transform, "none", "Compare starts at 100%");
 	fit.checked = true;
 	fit.dispatch("change");
 	assert.match(panes.style.transform, /^scale\(0\.\d+\)$/);
 	canvas.document.getElementById("gd-compare-back").dispatch("click");
-	stage.rect = { left: 0, top: 0, width: 2000, height: 600 };
+	stage.rect = { left: 0, top: 0, width: 3200, height: 600 };
 	withClass(boardsOf(canvas)[0], "gd-compare-start")[0].dispatch("click");
 	assert.equal(field.hidden, true, "no toggle when the pair fits");
 	assert.equal(panes.style.transform, "none");

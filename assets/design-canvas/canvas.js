@@ -200,8 +200,13 @@
 
 	const deviceButtons = ["mobile", "tablet", "desktop"].map(device => ({ device, button: $(`gd-device-${device}`) }));
 	const DEVICE_SIZES = { tablet: { width: 768, height: 1024 }, mobile: { width: 390, height: 844 } };
+	const DESKTOP_MIN = { width: 1440, height: 900 };
 	function boardSize(board) {
-		return !board.system && DEVICE_SIZES[state.device] ? DEVICE_SIZES[state.device] : board.artboard;
+		if (board.system) return board.artboard;
+		return DEVICE_SIZES[state.device] ?? {
+			width: Math.max(DESKTOP_MIN.width, board.artboard.width),
+			height: Math.max(DESKTOP_MIN.height, board.artboard.height),
+		};
 	}
 	for (const { device, button } of deviceButtons) button.addEventListener("click", () => {
 		state.device = device;
@@ -399,17 +404,15 @@
 		board.frame.contentWindow?.postMessage({ type: "gd:focus", enabled: board === state.focus }, "*");
 	}
 
-	/** The artboard's visible height: its manifest height, or the viewport's while focused on a taller one. */
+	/** The iframe height in CSS pixels, before applying canvas zoom. */
 	function setFrameHeight(board, height) {
 		board.viewHeight = height;
 		board.frame.style.height = `${height}px`;
 	}
 
 	/**
-	 * 100% zoom with the focused artboard centered and its label (Implement this) in view.
-	 * A taller artboard is top-aligned and its frame is clipped to the viewport, so it
-	 * scrolls inside like a browser window instead of leaving its bottom out of reach
-	 * while the canvas cannot pan.
+	 * Center the focused artboard and leave room for its controls. Scale desktop proposals
+	 * to fit without changing their iframe viewport; other previews retain scroll-in-place.
 	 */
 	function centerFocus() {
 		const board = state.focus;
@@ -428,11 +431,18 @@
 		const { width, height } = boardSize(board);
 		const minTop = FOCUS_MARGIN + labelSpace;
 		const available = viewport.height - minTop - BACK_SPACE;
-		const tall = height > available;
+		const desktop = !board.system && state.device === "desktop";
+		const tall = !desktop && height > available;
+		const zoom = desktop
+			? Math.min(1, Math.max(1, viewport.width - FOCUS_MARGIN * 2) / width, Math.max(1, available) / height)
+			: 1;
 		setFrameHeight(board, tall ? Math.max(120, Math.floor(available)) : height);
-		state.zoom = 1;
-		state.x = Math.round(width + FOCUS_MARGIN * 2 <= viewport.width ? (viewport.width - width) / 2 - left : FOCUS_MARGIN - left);
-		state.y = Math.round((tall ? minTop : Math.max(minTop, (viewport.height - height) / 2)) - top);
+		const frameTop = desktop
+			? minTop + Math.max(0, available - height * zoom) / 2
+			: (tall ? minTop : Math.max(minTop, (viewport.height - height) / 2));
+		state.zoom = zoom;
+		state.x = Math.round(Math.max(FOCUS_MARGIN, (viewport.width - width * zoom) / 2) - left * zoom);
+		state.y = Math.round(frameTop - top * zoom);
 		applyView();
 	}
 
@@ -470,7 +480,7 @@
 		if (state.focus === board) return;
 		if (!state.focus) {
 			state.savedView = { zoom: state.zoom, x: state.x, y: state.y };
-			// The artboard keeps its designed width at 100%; hiding the panel gains room for it.
+			// Hiding the panel gives the focused artboard more room.
 			state.savedPanel = !els.panel.hidden;
 			setPanel(false);
 		}
@@ -520,11 +530,17 @@
 				: `Initial: ${design.title}`;
 			return option;
 		});
+		if ("HTMLSelectedContentElement" in window) {
+			const button = document.createElement("button");
+			button.type = "button";
+			button.append(document.createElement("selectedcontent"));
+			options.unshift(button);
+		}
 		els.design.replaceChildren(...options);
 		state.designCount = designs.length;
 		els.design.disabled = designs.length === 0 || Boolean(state.focus);
 		els.designField.hidden = designs.length === 0;
-		if (state.viewSlug) els.design.value = state.viewSlug;
+		els.design.value = state.viewSlug ?? "";
 	}
 
 	/** pickLatest: with no design selected, select the most recent one (not for the system-only view). */
@@ -585,7 +601,6 @@
 		frame.setAttribute("sandbox", "allow-scripts");
 		frame.setAttribute("referrerpolicy", "no-referrer");
 		frame.title = `${artboard.title} artboard`;
-		frame.style.width = `${artboard.width}px`;
 		const box = document.createElement("div");
 		box.className = "gd-frame-box";
 		const shield = document.createElement("div");
