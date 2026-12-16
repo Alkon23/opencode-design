@@ -86,6 +86,7 @@
 		shotRemove: $("gd-shot-remove"),
 		sendAll: $("gd-send-all"),
 		panelToggle: $("gd-panel-toggle"),
+		pinsToggle: $("gd-pins-toggle"),
 		panel: $("gd-panel"),
 		filterOpen: $("gd-filter-open"),
 		filterResolved: $("gd-filter-resolved"),
@@ -105,6 +106,7 @@
 	};
 
 	const state = {
+		showPins: true,
 		implementationSelection: new Map(),
 		implementationBusy: false,
 		family: [],
@@ -1477,6 +1479,10 @@
 	}
 
 	function renderPins(board) {
+		if (!state.showPins) {
+			board.pins.replaceChildren();
+			return;
+		}
 		const pins = [];
 		for (const comment of commentsForBoard(board)) {
 			const rect = board.rects?.get(comment.id);
@@ -1706,6 +1712,11 @@
 	}
 
 	els.panelToggle.addEventListener("click", () => setPanel(els.panel.hidden));
+	els.pinsToggle.addEventListener("click", () => {
+		state.showPins = !state.showPins;
+		els.pinsToggle.setAttribute("aria-pressed", String(state.showPins));
+		allBoards().forEach(renderPins);
+	});
 
 	function readRects(data) {
 		if (!Array.isArray(data.rects) || data.rects.length > LIMITS.pins) return null;

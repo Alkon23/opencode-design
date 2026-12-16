@@ -470,6 +470,34 @@ test("general comments appear as All proposals without pins, detached badges, or
 	assert.equal(canvas.document.getElementById("gd-send-all").textContent, "Send feedback (2)");
 });
 
+test("the Show pins toggle hides overlays without removing comments or losing updated pin positions", async () => {
+	const comment = { id: "element1", file: "01-a.html", selector: "#hero", comment: "Adjust the heading", status: "open", sentAt: null };
+	const canvas = await loadCanvas(300, { "/t/api/designs/alpha/comments": { comments: [comment] } });
+	const get = (id: string) => canvas.document.getElementById(id);
+	const toggle = get("gd-pins-toggle");
+	const { frame, wrapper } = canvas.boards[0];
+	const pins = () => withClass(wrapper, "gd-pin");
+	const movePin = (x: number) => canvas.message(frame.contentWindow, {
+		type: "gd:pin-rects", rects: [{ id: comment.id, rect: { x, y: 10, width: 20, height: 20 } }],
+	});
+
+	movePin(20);
+	assert.equal(pins().length, 1);
+	toggle.dispatch("click");
+	assert.equal(toggle.getAttribute("aria-pressed"), "false");
+	assert.equal(pins().length, 0);
+	movePin(40);
+	assert.equal(pins().length, 0);
+	assert.equal(get("gd-comment-list").children[0].dataset.id, comment.id);
+	assert.equal(get("gd-send-all").textContent, "Send feedback (1)");
+	withClass(get("gd-comment-list"), "gd-comment-show")[0].dispatch("click");
+	assert.equal(pins().length, 0);
+
+	toggle.dispatch("click");
+	assert.equal(toggle.getAttribute("aria-pressed"), "true");
+	assert.equal(pins()[0].style.left, "40px");
+});
+
 test("removing an unsent comment updates the list, pins and Send feedback count", async () => {
 	const path = "/t/api/designs/alpha/comments";
 	const draft = { id: "element1", file: "01-a.html", selector: "#hero", comment: "Remove this", status: "open", sentAt: null };
