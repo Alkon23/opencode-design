@@ -208,6 +208,7 @@ export interface DesignCanvasDeps {
 	openBrowser?: (url: string) => Promise<OpenInBrowserResult>;
 	/** Queue design-system extraction in the explicitly bound originating session. */
 	onSync?: (requestID: string) => Promise<unknown>;
+	onCapture?: (request: import("./design-references.ts").CaptureRequest) => Promise<unknown>;
 }
 
 /**
@@ -262,6 +263,7 @@ export function createDesignCanvas(deliver: (message: DesignSessionContent, comm
 				designRoot: root,
 				sessionID: deps.sessionID,
 				onSync: deps.onSync,
+				onCapture: deps.onCapture,
 				onPage: async (page) => deliver([{ type: "text", text: designPagePrompt(page) }], undefined, page),
 				onImplementScope: async (slug, request) => deliver(designScopeMessage(slug, request)),
 				onImplementMany: async (targets) => {
@@ -396,6 +398,7 @@ export const DESIGN_TOOL_NAME = "design_canvas";
 
 /** Appended to eligible primary sessions while the bundled skill is available. */
 export const DESIGN_PROMPT_HINT = [
+	"For redesigns, offer an optional Current design reference once unless already decided. Only import it on explicit request.",
 	`OpenCode Design: any request for a UI design, mockup, screen, landing page or visual directions uses the ${DESIGN_SKILL_NAME} skill by default; read the skill first when it is not loaded.`,
 	`Before designing, call the ${DESIGN_TOOL_NAME} tool (action "list"); when the project has design sources but no .design/system.md, run the skill's design system sync first.`,
 	`After writing or changing a design, open or refresh it on the canvas with the ${DESIGN_TOOL_NAME} tool (action "open" with the slug), unless the user said not to.`,

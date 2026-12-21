@@ -16,6 +16,7 @@
 	const MAX_PINS = 500;
 	let enabled = false;
 	let focused = false;
+	let navigate = false;
 	let pins = [];
 	let reportQueued = false;
 	let hovered = null;
@@ -189,8 +190,10 @@
 		if (event.data.type === "gd:mode") setEnabled(event.data.enabled === true);
 		else if (event.data.type === "gd:pins") setPins(event.data.pins);
 		else if (event.data.type === "gd:highlight") highlight(event.data.id);
-		else if (event.data.type === "gd:focus") focused = event.data.enabled === true;
-		else if (event.data.type === "gd:validate-scope") {
+		else if (event.data.type === "gd:focus") {
+			focused = event.data.enabled === true;
+			navigate = focused && event.data.navigate === true;
+		} else if (event.data.type === "gd:validate-scope") {
 			const areas = event.data.areas;
 			let valid = event.data.revision === revision && Array.isArray(areas) && areas.length > 0 && areas.length <= 10;
 			if (valid) for (const area of areas) {
@@ -251,6 +254,16 @@
 			event.stopImmediatePropagation();
 		}, true);
 	}
+
+	// Let the proposal handle its own keyboard widgets before forwarding unused arrows.
+	window.addEventListener("keydown", (event) => {
+		if (!navigate || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
+		if (event.defaultPrevented || event.isComposing || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
+		const target = event.composedPath?.()[0] ?? event.target;
+		if (target?.isContentEditable || target?.closest?.("input, textarea, select, video, audio, dialog, [role=dialog], [role=textbox], [role=slider], [role=spinbutton], [role=tablist], [role=radiogroup], [role=listbox], [role=combobox], [role=menu], [role=menubar], [role=grid], [role=tree]")) return;
+		event.preventDefault();
+		post({ type: "gd:step-proposal", direction: event.key === "ArrowLeft" ? -1 : 1 });
+	});
 
 	// Shift+Esc is reserved for leaving focus mode, even while typing; plain Esc stays with the design.
 	// The canvas accepts the request only from the focused artboard.

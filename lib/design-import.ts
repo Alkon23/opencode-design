@@ -7,7 +7,7 @@ import { serializeDesignWrite } from "./design-comments.ts";
 export const MAX_IMPORT_BYTES = 32 * 1024 * 1024;
 
 /** Resolve a local reference without reading it; the adapter authorizes before I/O. */
-export function importFilePath(cwd: string, reference: string): string {
+export function importFilePath(cwd: string, reference: string, capture = false): string {
   let value = reference.trim();
   if (value.startsWith("@")) value = value.slice(1);
   if (/^["']/.test(value)) {
@@ -18,31 +18,41 @@ export function importFilePath(cwd: string, reference: string): string {
   if (/^file:/i.test(value)) value = fileURLToPath(value);
   else if (/^[a-z][a-z0-9+.-]*:/i.test(value) && !/^[a-z]:[\\/]/i.test(value)) throw new Error("Import requires a local HTML file, not a URL.");
   const path = resolve(cwd, value);
-  if (!/\.html?$/i.test(path)) throw new Error("Import requires an .html or .htm snapshot.");
+  if (!/\.html?$/i.test(path) && !(capture && /\.(png|jpe?g|webp)$/i.test(path))) throw new Error(capture ? "Choose HTML, PNG, JPEG or WebP." : "Import requires an .html or .htm snapshot.");
   return path;
 }
 
-/** Copy the captured DOM, never regenerate it or load its dependencies. */
-export async function importDesign(cwd: string, source: string) {
+export async function readSnapshot(source: string) {
   const handle = await open(source, "r");
   let content: Buffer;
   try {
     const info = await handle.stat();
-    if (!info.isFile() || info.size === 0 || info.size > MAX_IMPORT_BYTES) throw new Error("HTML snapshot must be a nonempty regular file of at most 32 MiB.");
-    const buffer = Buffer.alloc(MAX_IMPORT_BYTES + 1);
+    if (!info.isFile() || info.size === 0 || info.size > MAX_IMPORT_BYTES) throw new Error("Snapshot must be a nonempty regular file of at most 32 MiB.");
+    const buffer = Buffer.alloc(info.size + 1);
     let length = 0;
     while (length < buffer.length) {
       const { bytesRead } = await handle.read(buffer, length, buffer.length - length);
       if (!bytesRead) break;
       length += bytesRead;
     }
-    if (length > MAX_IMPORT_BYTES) throw new Error("HTML snapshot exceeds 32 MiB.");
+    if (length !== info.size) throw new Error("Snapshot changed while reading. Try again.");
     content = buffer.subarray(0, length);
   } finally { await handle.close(); }
+  return content;
+}
+
+export function snapshotHtml(content: Buffer) {
   let html: string;
   try { html = new TextDecoder("utf-8", { fatal: true }).decode(content); }
   catch { throw new Error("Export the HTML snapshot using UTF-8 encoding."); }
   if (!/<(?:!doctype\s+html|html|body|head)(?:\s|>)/i.test(html)) throw new Error("The file is not an HTML document. Export the rendered page, not the app source.");
+  return html;
+}
+
+/** Copy the captured DOM, never regenerate it or load its dependencies. */
+export async function importDesign(cwd: string, source: string) {
+  const content = await readSnapshot(source);
+  const html = snapshotHtml(content);
   const warnings = ["Imported as a visual snapshot; login, backend requests and app behavior are not replayed."];
   const references = [
     ...html.matchAll(/\b(?:src|href|srcset)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi),

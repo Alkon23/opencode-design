@@ -62,7 +62,20 @@ with a `file` argument. Import creates `.design/` when needed, copies the page i
 a unique design with **one original artboard**, and opens it without generating or
 restyling anything. Existing designs and the source export stay untouched.
 
-Comment on the imported copy or use **+** to create a connected page. Use the
+For a redesign, choose **Add reference** in the canvas to compare proposals with
+the current app. Paste, drop or select a PNG, JPEG, WebP or self-contained HTML
+file (up to 32 MiB), or ask the originating agent to capture a running screen.
+Agent capture requires browser access. HTML references display with scripts and
+network requests blocked. Remove sensitive content before importing.
+
+The skill offers this choice once during a redesign. Only opting in creates a
+**Current design** board. Use the dropdown to switch captures and the trash
+button to delete the selected reference. Captures live under `.design/<slug>/references/`
+with a `references.json` index beside `design.json`. Proposals and handoffs stay
+separate. Agents can add a capture with `design_import` using `file`,
+`referenceSlug` and `name`.
+
+Comment on the standalone imported copy or use **+** to create a connected page. Use the
 **refresh-icon button** beside **+** to generate variations of the **same page**:
 optionally describe changes and choose 1–12 proposals (default 3). Variations are
 shown in a connected child panel linked to the exact reference proposal; the
@@ -251,7 +264,9 @@ design without writing files; switch to an editing agent to generate proposals.
 
 - Distinct, self-contained HTML proposals with titles and tradeoffs.
 - Design-system extraction, source detection, and stale-token warnings.
-- Side-by-side artboards, pan/zoom, focus mode, and live reload.
+- Side-by-side artboards, pan/zoom, focus mode, and live reload. While focused,
+  use **← / →** to cycle through proposals for the same page and **Shift+Esc**
+  to return to the canvas.
 - Element-linked comment pins, open/resolved history, and explicit batch submission with **Send feedback**.
 - Attached/pasted/dropped screenshots (PNG, JPEG, WebP, GIF; up to 5 MB each).
   Screenshots are user-supplied, not automatically captured; a batch attaches up to six.

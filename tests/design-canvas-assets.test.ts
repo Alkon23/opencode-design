@@ -151,7 +151,7 @@ class FakeDocument {
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-async function loadCanvas(firstHeight = 300, extraReplies: Record<string, unknown> = {}, legacyToastPlacement = false) {
+async function loadCanvas(firstHeight = 300, extraReplies: Record<string, unknown> = {}, legacyToastPlacement = false, confirm: (message: string) => boolean = () => false) {
 	const document = new FakeDocument();
 	document.getElementById("gd-config").textContent = JSON.stringify({ base: "/t/", slug: "alpha" });
 	const viewport = document.getElementById("gd-viewport");
@@ -191,6 +191,7 @@ async function loadCanvas(firstHeight = 300, extraReplies: Record<string, unknow
 	const context: Record<string, any> = {
 		document,
 		console,
+		confirm,
 		// Canvas timers (toasts, the preview load timeout) must not keep the test process alive.
 		setTimeout: (callback: () => void, ms?: number) => { const timer = setTimeout(callback, ms); timer.unref(); return timer; },
 		clearTimeout,
@@ -564,8 +565,8 @@ test("a click on an artboard's shield fits the desktop viewport and only that ar
 	assert.equal(second.shield!.hidden, false);
 	assert.equal(second.wrapper.inert, true, "the other artboards are inert");
 	assert.equal(canvas.document.activeElement, first.frame, "keyboard focus moves into the artboard");
-	assert.match(canvas.navMode.textContent, /^Using: First · Shift\+Esc to exit$/);
-	assert.deepEqual(first.frame.contentWindow!.posted.at(-1), { type: "gd:focus", enabled: true });
+	assert.equal(canvas.navMode.textContent, "Using: First · ← 1/2 → · Shift+Esc to exit");
+	assert.deepEqual(first.frame.contentWindow!.posted.at(-1), { type: "gd:focus", enabled: true, navigate: true });
 
 	// Canvas pan and zoom are off while focused.
 	const focusedTransform = canvas.world.style.transform;
@@ -623,6 +624,41 @@ test("entering focus hides an open panel and exiting restores it; a closed panel
 	canvas.document.getElementById("gd-back").dispatch("click");
 	assert.equal(panel.hidden, true, "a closed panel stays closed");
 	assert.equal(toggle.getAttribute("aria-pressed"), "false");
+});
+
+test("focused arrows cycle within the page, reject stale messages and preserve the original view", async () => {
+	const alpha = { slug: "alpha", title: "Home", artboards: ["A", "B", "C"].map(title => ({ file: `${title}.html`, title, width: 1440, height: 900 })) };
+	const child = { slug: "child", title: "Pricing", parent: { slug: "alpha", file: "A.html" }, artboards: [{ file: "price.html", title: "Price", width: 1440, height: 900 }] };
+	const canvas = await loadCanvas(300, {
+		"/t/api/designs/alpha": alpha,
+		"/t/api/designs/alpha/family": { designs: [{ ...alpha, captures: [{ id: "original", name: "Original" }] }, child] },
+	});
+	const [reference, first, second, third, only] = canvas.boards;
+	const before = canvas.world.style.transform;
+	const step = (board: typeof first, direction: number) => canvas.message(board.frame.contentWindow, { type: "gd:step-proposal", direction });
+	click(first.shield!, 200, 200);
+	step(first, -1);
+	assert.equal(canvas.document.activeElement, third.frame);
+	step(first, 1);
+	step(third, 2);
+	assert.equal(canvas.document.activeElement, third.frame);
+	step(third, 1);
+	assert.equal(canvas.document.activeElement, first.frame);
+	const keydown = canvas.document.listeners.get("keydown") ?? [];
+	let handled = false;
+	keydown.forEach(listener => listener({ key: "ArrowRight", target: canvas.viewport, preventDefault() { handled = true; } }));
+	assert.ok(handled);
+	assert.equal(canvas.document.activeElement, second.frame);
+	assert.match(canvas.navMode.textContent, /2\/3/);
+	canvas.message(second.frame.contentWindow, { type: "gd:exit-focus" });
+	assert.equal(canvas.world.style.transform, before);
+	for (const board of [reference, only]) {
+		click(board.shield!, 200, 200);
+		assert.equal(board.frame.contentWindow!.posted.at(-1).navigate, false);
+		step(board, 1);
+		assert.equal(canvas.document.activeElement, board.frame);
+		canvas.document.getElementById("gd-back").dispatch("click");
+	}
 });
 
 test("the Back to canvas button and Shift+Esc in the canvas both leave focus mode", async () => {
@@ -1141,6 +1177,22 @@ function loadInspector(revision = "") {
 	return { posted, fire, fromParent };
 }
 
+test("only unused plain arrows leave a focused proposal via the inspector", () => {
+	const inspector = loadInspector();
+	const arrow = (extra = {}) => inspector.fire("keydown", { key: "ArrowRight", ...extra });
+	assert.equal(arrow().defaultPrevented, false);
+	inspector.fromParent({ type: "gd:focus", enabled: true, navigate: true });
+	for (const extra of [{ shiftKey: true }, { ctrlKey: true }, { isComposing: true }, { target: { isContentEditable: true } }, { target: { closest: () => ({}) } }]) {
+		assert.equal(arrow(extra).defaultPrevented, false);
+	}
+	arrow({ defaultPrevented: true });
+	assert.equal(arrow().defaultPrevented, true);
+	assert.equal(arrow({ key: "ArrowLeft" }).defaultPrevented, true);
+	inspector.fromParent({ type: "gd:focus", enabled: false });
+	assert.equal(arrow().defaultPrevented, false);
+	assert.deepEqual(inspector.posted, [{ type: "gd:step-proposal", direction: 1 }, { type: "gd:step-proposal", direction: -1 }]);
+});
+
 test("the inspector posts gd:exit-focus on Shift+Esc and keeps plain Esc for the design", () => {
 	const inspector = loadInspector();
 	const plain = inspector.fire("keydown", { key: "Escape", shiftKey: false });
@@ -1195,6 +1247,42 @@ test("in focus mode the inspector leaves the wheel to the artboard and never pan
 	const zoom = inspector.fire("wheel", { ...wheel, ctrlKey: true, metaKey: false });
 	assert.equal(zoom.defaultPrevented, true, "Ctrl/Cmd+wheel never zooms the browser page");
 	assert.deepEqual(inspector.posted, []);
+});
+
+test("the selected design keeps its family's named captures outside proposal controls", async () => {
+	const alpha = { slug: "alpha", title: "Home", artboards: [{ file: "01.html", title: "Home", width: 1440, height: 900 }] };
+	const captures = [{ id: "first", name: "Home" }, { id: "second", name: "Menu" }];
+	const canvas = await loadCanvas(300, {
+		"/t/api/designs/alpha": alpha,
+		"/t/api/designs/alpha/family": { designs: [{ ...alpha, captures }] },
+	}, false, message => message.includes("“Menu”"));
+	const [board] = withClass(canvas.world, "gd-current");
+	assert.ok(board);
+	const [panel] = withClass(canvas.world, "gd-page-panel");
+	assert.ok(canvas.world.children.includes(board));
+	assert.equal(withClass(panel, "gd-current").length, 0);
+	assert.ok(parseFloat(board.style.left) + parseFloat(board.style.width) < parseFloat(panel.style.left));
+	assert.equal(withClass(canvas.world, "gd-implementation-choice").length, 1);
+	assert.equal(withClass(board, "gd-new-page").length, 0);
+	const [frame] = withClass(board, "gd-artboard-frame");
+	assert.equal(frame.getAttribute("sandbox"), "");
+	assert.match(frame.src, /references\/first$/);
+	const controls = withClass(board, "gd-capture-controls")[0];
+	assert.equal(controls.children.length, 2);
+	const [select, remove] = controls.children;
+	assert.equal(remove.getAttribute("aria-label"), "Delete selected reference");
+	remove.dispatch("click");
+	assert.equal(canvas.posts.length, 0, "cancel keeps the reference");
+	assert.equal(select.children.length, 2);
+	select.value = "second";
+	select.dispatch("change");
+	assert.match(frame.src, /references\/second\?v=/);
+	canvas.replies["/t/api/designs/alpha/references"] = { removed: "second" };
+	captures.pop();
+	remove.dispatch("click");
+	for (let i = 0; i < 10; i++) await flush();
+	assert.deepEqual(canvas.posts, [{ url: "/t/api/designs/alpha/references", body: { action: "remove", id: "second" } }]);
+	assert.match(withClass(withClass(canvas.world, "gd-current")[0], "gd-artboard-frame")[0].src, /references\/first$/);
 });
 
 test("canvas assets keep the sandbox, the source check and no remote URLs", () => {

@@ -17,6 +17,7 @@
 			<span class="gd-visually-hidden">Design</span>
 			<select id="gd-design" aria-label="Design"></select>
 		</label>
+		<button type="button" id="gd-add-reference" disabled>+ Add reference</button>
 		<div class="gd-group" role="group" aria-label="Zoom">
 			<button type="button" id="gd-zoom-out" aria-label="Zoom out">&minus;</button>
 			<output id="gd-zoom-level" aria-live="polite" aria-label="Zoom level">100%</output>
@@ -108,6 +109,31 @@
 			<button type="button" id="gd-discard-cancel">Cancel</button>
 			<button type="button" id="gd-discard-confirm">Discard proposal</button>
 		</div>
+	</dialog>
+	<dialog id="gd-reference-dialog" class="gd-discard-dialog" aria-labelledby="gd-reference-title" hidden>
+		<form id="gd-reference-form">
+			<h2 id="gd-reference-title">Add reference</h2>
+			<p id="gd-reference-design"></p>
+			<label>Source
+				<select id="gd-reference-source">
+					<option value="add">Screenshot or HTML snapshot</option>
+					<option value="capture">Ask agent to capture running app</option>
+				</select>
+			</label>
+			<label id="gd-reference-drop">Drop a file, paste a screenshot, or choose a file
+				<input id="gd-reference-file" type="file" accept="image/png,image/jpeg,image/webp,.html,.htm">
+				<span id="gd-reference-filename">PNG, JPEG, WebP or self-contained HTML · 32 MiB max</span>
+			</label>
+			<label id="gd-reference-screen-label" hidden>Screen to capture
+				<textarea id="gd-reference-screen" rows="3" maxlength="2000" placeholder="Dashboard at localhost:3000 with the filters open"></textarea>
+			</label>
+			<label>Capture name<input id="gd-reference-name" maxlength="100" required placeholder="Dashboard"></label>
+			<p id="gd-reference-message" role="status"></p>
+			<div class="gd-popover-actions">
+				<button type="button" id="gd-reference-cancel">Cancel</button>
+				<button type="submit" id="gd-reference-save">Add reference</button>
+			</div>
+		</form>
 	</dialog>
 	<div id="gd-page-dialog" class="gd-page-dialog" role="dialog" aria-modal="true" aria-labelledby="gd-page-title" hidden>
 		<form id="gd-page-form">

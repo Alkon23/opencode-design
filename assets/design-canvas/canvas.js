@@ -119,6 +119,8 @@
 		boards: [],
 		system: null,
 		systemBoard: null,
+		references: [],
+		captureSelection: new Map(),
 		zoom: 1,
 		x: FIT_PADDING,
 		y: FIT_PADDING,
@@ -202,7 +204,7 @@
 	const DEVICE_SIZES = { tablet: { width: 768, height: 1024 }, mobile: { width: 390, height: 844 } };
 	const DESKTOP_MIN = { width: 1440, height: 900 };
 	function boardSize(board) {
-		if (board.system) return board.artboard;
+		if (board.system || board.captures) return board.artboard;
 		return DEVICE_SIZES[state.device] ?? {
 			width: Math.max(DESKTOP_MIN.width, board.artboard.width),
 			height: Math.max(DESKTOP_MIN.height, board.artboard.height),
@@ -310,7 +312,7 @@
 	// click on that artboard: a routed pick in comment mode, else focus mode.
 	let drag = null;
 	els.viewport.addEventListener("pointerdown", (event) => {
-		if (state.focus || event.button !== 0 || event.target.closest("button") || event.target.closest(".gd-implementation-choice")) return;
+		if (state.focus || event.button !== 0 || event.target.closest("button") || event.target.closest("select") || event.target.closest(".gd-implementation-choice")) return;
 		const shield = event.target.closest(".gd-shield");
 		if (!shield && event.target !== els.viewport && event.target !== els.world && !event.target.closest(".gd-artboard-label") && !event.target.closest(".gd-page-panel")) return;
 		// Pointer capture routes movement, but does not cancel native text selection.
@@ -367,7 +369,7 @@
 	// ---- navigation and focus modes ---------------------------------------
 
 	function allBoards() {
-		return state.systemBoard ? [state.systemBoard, ...state.boards] : state.boards;
+		return [...(state.systemBoard ? [state.systemBoard] : []), ...state.references, ...state.boards];
 	}
 
 	function boardOfShield(shield) {
@@ -382,7 +384,7 @@
 	}
 
 	function activateBoard(board, clientX, clientY) {
-		if (!state.commenting) enterFocus(board);
+		if (!state.commenting || board.captures) enterFocus(board);
 		else board.frame.contentWindow?.postMessage({ type: "gd:pick-at", ...framePoint(board, clientX, clientY) }, "*");
 	}
 
@@ -400,8 +402,23 @@
 		if (state.hoverBoard) state.hoverBoard.frame.contentWindow?.postMessage({ type: "gd:hover-at", ...framePoint(board, event.clientX, event.clientY) }, "*");
 	}
 
+	function focusedProposals() {
+		if (!state.focus || state.focus.system || state.focus.captures) return [];
+		return state.panels.find(panel => panel.design.slug === state.focus.slug)?.members ?? [];
+	}
+
+	function stepProposal(direction) {
+		if (!els.popover.hidden || state.compare || document.querySelector?.("dialog[open], [role='dialog']:not([hidden])")) return false;
+		const proposals = focusedProposals();
+		const index = proposals.indexOf(state.focus);
+		if (index < 0 || proposals.length < 2 || (direction !== -1 && direction !== 1)) return false;
+		enterFocus(proposals[(index + direction + proposals.length) % proposals.length]);
+		return true;
+	}
+
 	function sendFocus(board) {
-		board.frame.contentWindow?.postMessage({ type: "gd:focus", enabled: board === state.focus }, "*");
+		const enabled = board === state.focus;
+		board.frame.contentWindow?.postMessage({ type: "gd:focus", enabled, navigate: enabled && focusedProposals().length > 1 }, "*");
 	}
 
 	/** The iframe height in CSS pixels, before applying canvas zoom. */
@@ -431,7 +448,7 @@
 		const { width, height } = boardSize(board);
 		const minTop = FOCUS_MARGIN + labelSpace;
 		const available = viewport.height - minTop - BACK_SPACE;
-		const desktop = !board.system && state.device === "desktop";
+		const desktop = !board.system && (board.captures || state.device === "desktop");
 		const tall = !desktop && height > available;
 		const zoom = desktop
 			? Math.min(1, Math.max(1, viewport.width - FOCUS_MARGIN * 2) / width, Math.max(1, available) / height)
@@ -463,7 +480,9 @@
 		els.generalComment.disabled = !state.slug || !state.manifest || state.manifest.slug !== state.slug || !state.boards.length || Boolean(state.compare);
 		els.systemComment.disabled = !state.systemBoard || Boolean(state.compare);
 		els.back.hidden = !focused;
-		els.navMode.textContent = focused ? `Using: ${focused.artboard.title} · Shift+Esc to exit` : "Navigating";
+		const proposals = focusedProposals();
+		const hint = proposals.length > 1 ? ` · ← ${proposals.indexOf(focused) + 1}/${proposals.length} →` : "";
+		els.navMode.textContent = focused ? `Using: ${focused.artboard.title}${hint} · Shift+Esc to exit` : "Navigating";
 		els.navMode.classList.toggle("gd-using", Boolean(focused));
 	}
 
@@ -511,6 +530,7 @@
 	// ---- designs and artboards -------------------------------------------
 
 	function showEmpty(text) {
+		state.references = [];
 		state.family = [];
 		closePopover();
 		exitFocus();
@@ -556,10 +576,11 @@
 	}
 
 	function boardUrl(board) {
+		if (board.captures) return `${base}api/designs/${encodeURIComponent(board.slug)}/references/${board.capture.id}`;
 		return board.system ? `${base}system.html` : fileUrl(board.slug, board.artboard.file);
 	}
 
-	function createBoard(slug, artboard, system = false) {
+	function createBoard(slug, artboard, system = false, captures = null) {
 		const wrapper = document.createElement("section");
 		wrapper.className = system ? "gd-artboard gd-system-board" : "gd-artboard";
 		wrapper.setAttribute("aria-label", artboard.title);
@@ -580,7 +601,7 @@
 		const handoff = document.createElement("div");
 		handoff.className = "gd-handoff";
 		handoff.hidden = true;
-		if (!system) {
+		if (!system && !captures) {
 			const actions = document.createElement("div");
 			actions.className = "gd-board-actions";
 			const controls = document.createElement("div"); controls.className = "gd-proposal-controls";
@@ -598,7 +619,8 @@
 		}
 		const frame = document.createElement("iframe");
 		frame.className = "gd-artboard-frame";
-		frame.setAttribute("sandbox", "allow-scripts");
+		if (captures) frame.setAttribute("sandbox", "");
+		else frame.setAttribute("sandbox", "allow-scripts");
 		frame.setAttribute("referrerpolicy", "no-referrer");
 		frame.title = `${artboard.title} artboard`;
 		const box = document.createElement("div");
@@ -617,7 +639,12 @@
 		pins.className = "gd-pins";
 		// rects: null until the artboard reports where each commented element is.
 		const board = { slug, artboard, frame, wrapper, shield, pins, handoff, rects: null, system, viewHeight: 0 };
-		if (!system) {
+		if (captures) {
+			board.captures = captures;
+			wrapper.classList.add("gd-current");
+			hint.textContent = "Click to view the current design";
+			label.append(captureControls(board));
+		} else if (!system) {
 			const add = document.createElement("button");
 			add.type = "button"; add.className = "gd-new-page"; add.textContent = "+";
 			add.title = "New page from this proposal";
@@ -652,6 +679,136 @@
 		wrapper.append(label, box);
 		return board;
 	}
+
+	// References share pan, zoom and focus but never become proposal targets.
+	function captureControls(board) {
+		const controls = document.createElement("div");
+		controls.className = "gd-capture-controls";
+		const select = document.createElement("select");
+		select.setAttribute("aria-label", "Current design capture");
+		for (const item of board.captures) {
+			const option = document.createElement("option");
+			option.value = item.id;
+			option.textContent = item.name;
+			select.append(option);
+		}
+		board.capture = board.captures.find(item => item.id === state.captureSelection.get(board.slug)) ?? board.captures[0];
+		select.value = board.capture.id;
+		select.addEventListener("change", () => {
+			board.capture = board.captures.find(item => item.id === select.value);
+			state.captureSelection.set(board.slug, select.value);
+			reloadBoard(board);
+		});
+		const remove = document.createElement("button");
+		remove.type = "button";
+		remove.className = "gd-delete-reference";
+		remove.title = "Delete selected reference";
+		remove.setAttribute("aria-label", remove.title);
+		remove.addEventListener("click", async () => {
+			const { id, name } = board.capture;
+			if (!window.confirm(`Permanently delete the reference “${name}”?`)) return;
+			remove.disabled = select.disabled = true;
+			try {
+				const reply = await postJson(`api/designs/${encodeURIComponent(board.slug)}/references`, { action: "remove", id });
+				if (!reply.ok) throw new Error(reply.body.reason || "Unable to delete reference.");
+				if (state.captureSelection.get(board.slug) === id) state.captureSelection.delete(board.slug);
+				if (state.viewSlug && state.references.includes(board)) {
+					await loadManifest(state.viewSlug, true);
+					const next = state.references.find(item => item.slug === board.slug);
+					(next?.wrapper.querySelector("select") ?? $("gd-add-reference")).focus();
+				}
+			} catch (error) { showToast(error.message, true); }
+			finally { remove.disabled = select.disabled = false; }
+		});
+		controls.append(select, remove);
+		return controls;
+	}
+
+	const referenceDialog = $("gd-reference-dialog");
+	const referenceSource = $("gd-reference-source");
+	const referenceName = $("gd-reference-name");
+	const referenceFile = $("gd-reference-file");
+	const referenceMessage = $("gd-reference-message");
+	const referenceSave = $("gd-reference-save");
+	let referenceDraft;
+
+	function openReference(slug) {
+		if (!slug || referenceDialog.open) return;
+		referenceDraft = { slug, id: crypto.randomUUID() };
+		$("gd-reference-form").reset();
+		$("gd-reference-design").textContent = `Design: ${slug}`;
+		updateReferenceForm();
+		referenceDialog.hidden = false;
+		referenceDialog.showModal();
+	}
+
+	function updateReferenceForm() {
+		const capture = referenceSource.value === "capture";
+		$("gd-reference-drop").hidden = capture;
+		$("gd-reference-screen-label").hidden = !capture;
+		$("gd-reference-screen").required = capture;
+		referenceFile.value = "";
+		referenceDraft.file = null;
+		$("gd-reference-filename").textContent = "PNG, JPEG, WebP or self-contained HTML · 32 MiB max";
+		referenceSave.textContent = capture ? "Request capture" : "Add reference";
+		referenceMessage.textContent = "";
+	}
+
+	function chooseReference(file) {
+		if (!file || $("gd-reference-drop").hidden) return;
+		referenceDraft.file = file;
+		$("gd-reference-filename").textContent = file.name;
+		if (!referenceName.value) referenceName.value = file.name.replace(/\.[^.]+$/, "").slice(0, 100);
+		referenceMessage.textContent = "";
+	}
+	$("gd-add-reference").addEventListener("click", () => openReference(state.viewSlug));
+	referenceSource.addEventListener("change", updateReferenceForm);
+	referenceFile.addEventListener("change", () => chooseReference(referenceFile.files[0]));
+	referenceDialog.addEventListener("dragover", event => event.preventDefault());
+	referenceDialog.addEventListener("drop", event => {
+		event.preventDefault();
+		chooseReference(event.dataTransfer.files[0]);
+	});
+	referenceDialog.addEventListener("paste", event => {
+		const file = imageFile(event.clipboardData.files);
+		if (file) { event.preventDefault(); event.stopPropagation(); chooseReference(file); }
+	});
+	$("gd-reference-cancel").addEventListener("click", () => referenceDialog.close());
+	referenceDialog.addEventListener("cancel", event => { if (referenceSave.disabled) event.preventDefault(); });
+	referenceDialog.addEventListener("close", () => { referenceDialog.hidden = true; referenceDraft = null; });
+	$("gd-reference-form").addEventListener("submit", async event => {
+		event.preventDefault();
+		if (referenceSave.disabled) return;
+		const { slug, id, file } = referenceDraft;
+		const action = referenceSource.value;
+		const body = { action, name: referenceName.value.trim() };
+		referenceSave.disabled = $("gd-reference-cancel").disabled = referenceSource.disabled = true;
+		try {
+			if (action === "capture") {
+				body.id = id;
+				body.screen = $("gd-reference-screen").value.trim();
+			} else {
+				if (!file || !file.size || file.size > 32 * 1024 * 1024) throw new Error("Choose a file up to 32 MiB.");
+				if (file.type.startsWith("image/")) {
+					const image = await createImageBitmap(file);
+					image.close();
+				}
+				body.data = await new Promise((resolve, reject) => {
+					const reader = new FileReader();
+					reader.onload = () => resolve(reader.result.split(",")[1]);
+					reader.onerror = () => reject(new Error("Cannot read this file."));
+					reader.readAsDataURL(file);
+				});
+			}
+			const reply = await postJson(`api/designs/${encodeURIComponent(slug)}/references`, body);
+			if (!reply.ok) throw new Error(reply.body.reason || reply.body.error || "Unable to update reference.");
+			if (reply.body.capture) state.captureSelection.set(slug, reply.body.capture.id);
+			referenceDialog.close();
+			if (action === "capture") showToast("Capture requested. The reference will appear when imported.", false);
+			else if (state.viewSlug) await loadManifest(state.viewSlug, false);
+		} catch (error) { referenceMessage.textContent = error.message; }
+		finally { referenceSave.disabled = $("gd-reference-cancel").disabled = referenceSource.disabled = false; }
+	});
 
 	const discardDialog = $("gd-discard-dialog");
 	let discardTarget = null;
@@ -796,7 +953,7 @@
 
 	/** The header row: Chosen or Alternative, handoff badge, note and Compare. */
 	function renderHandoff(board) {
-		if (board.system || !board.handoff) return;
+		if (board.system || board.captures || !board.handoff) return;
 		const { chosen, entry } = handoffOf(board);
 		const isChosen = typeof chosen === "string" && chosen === board.artboard.file;
 		board.wrapper.classList.toggle("gd-chosen", isChosen);
@@ -981,6 +1138,8 @@
 
 	/** No design selected: only the system board, or the empty notice. */
 	function showSystemOnly() {
+		state.references = [];
+		$("gd-add-reference").disabled = true;
 		state.family = [];
 		els.feedbackScope.value = "system";
 		loadComments();
@@ -1000,7 +1159,7 @@
 	/** Project the selected subtree plus just its immediate reference proposal. */
 	function selectedFamily(manifest, designs) {
 		const found = new Map(designs.map(design => [design.slug, design]));
-		found.set(manifest.slug, manifest);
+		found.set(manifest.slug, { ...manifest, captures: found.get(manifest.slug)?.captures });
 		// An ancestor must never re-enter the descendant traversal through a cycle.
 		const ancestors = new Set([manifest.slug]);
 		let ancestor = manifest;
@@ -1018,7 +1177,7 @@
 				if (!ancestors.has(child.slug) && child.parent?.slug === design.slug && design.artboards.some(board => board.file === child.parent.file)) visit(child);
 			}
 		};
-		visit(manifest);
+		visit(found.get(manifest.slug));
 		const parent = manifest.parent && found.get(manifest.parent.slug);
 		const reference = parent?.artboards.find(board => board.file === manifest.parent.file);
 		if (reference && !seen.has(parent.slug)) result.unshift({ ...parent, artboards: [reference], reference: true });
@@ -1026,6 +1185,7 @@
 	}
 
 	async function loadManifest(slug, keepView) {
+		$("gd-add-reference").disabled = true;
 		state.viewSlug = slug;
 		els.generalComment.disabled = true;
 		let manifest;
@@ -1057,7 +1217,10 @@
 		els.title.textContent = manifest.title;
 		document.title = `${manifest.title} · OpenCode Design`;
 		history.replaceState(null, "", `${base}d/${encodeURIComponent(slug)}/`);
-		if (state.family.every((d) => d.artboards.length === 0) && !state.systemBoard) {
+		$("gd-add-reference").disabled = false;
+		state.references = state.family.filter(d => !d.reference && d.captures?.length).map(d =>
+			createBoard(d.slug, { title: "Current design", file: "", width: 1440, height: 900 }, false, d.captures));
+		if (state.family.every((d) => d.artboards.length === 0) && !state.systemBoard && !state.references.length) {
 			showEmpty("This design has no artboards yet.");
 			return;
 		}
@@ -1065,7 +1228,7 @@
 		const focusFile = state.focus && !state.focus.system ? [state.focus.slug, state.focus.artboard.file] : null;
 		state.boards = state.family.flatMap((design) => design.artboards.map((artboard) => createBoard(design.slug, artboard)));
 		// A manifest reload keeps focus mode on the same artboard file while it still exists.
-		if (focusFile) state.focus = state.boards.find((board) => board.slug === focusFile[0] && board.artboard.file === focusFile[1]) ?? state.focus;
+		if (focusFile) state.focus = allBoards().find((board) => board.slug === focusFile[0] && board.artboard.file === focusFile[1]) ?? state.focus;
 		if (state.compare) {
 			const compareBoard = state.boards.find((board) => board.slug === state.compare.board.slug && board.artboard.file === state.compare.board.artboard.file);
 			if (compareBoard) state.compare.board = compareBoard;
@@ -1120,9 +1283,11 @@
 					layoutFamily();
 				});
 			}
-			return { design, members, element, body, toggle, color };
+			const current = state.references.find(board => board.slug === design.slug);
+			return { design, members, element, body, toggle, color, current };
 		});
-		els.world.replaceChildren(...(state.systemBoard ? [state.systemBoard.wrapper] : []), ...state.panels.map(panel => panel.element));
+		els.world.replaceChildren(...(state.systemBoard ? [state.systemBoard.wrapper] : []),
+			...state.panels.flatMap(panel => panel.current ? [panel.current.wrapper, panel.element] : [panel.element]));
 		layoutFamily();
 		if (state.focus && !boards.includes(state.focus)) exitFocus();
 		else applyFocusState();
@@ -1143,6 +1308,7 @@
 		const visited = new Set();
 		for (const panel of panels) {
 			panel.element.hidden = true;
+			if (panel.current) panel.current.wrapper.hidden = true;
 			panel.closed = panel.design.slug !== state.viewSlug && state.collapsed.has(panel.design.slug);
 			if (panel.body) panel.body.hidden = panel.closed;
 			if (panel.toggle) {
@@ -1152,12 +1318,21 @@
 			}
 		}
 		let bottom = 0, right = 0;
-		const place = (panel, x, y) => {
+		const place = (panel, rowX, y) => {
+			const current = !panel.closed && panel.current;
+			const x = current ? rowX + boardSize(current).width + GAP : rowX;
+			panel.rowX = rowX;
 			visited.add(panel); panel.x = x; panel.y = y;
 			panel.element.hidden = false;
 			const widths = panel.members.map(board => boardSize(board).width);
 			panel.width = !panel.body ? widths[0] : panel.closed ? 280 : Math.max(280, widths.reduce((sum, width) => sum + width, 0) + Math.max(0, widths.length - 1) * GAP + (PAD + BORDER) * 2);
 			Object.assign(panel.element.style, { position: "absolute", left: `${x}px`, top: `${y}px`, width: `${panel.width}px` });
+			if (current) {
+				current.wrapper.hidden = false;
+				const top = y + BORDER + panel.body.offsetTop;
+				Object.assign(current.wrapper.style, { position: "absolute", left: `${rowX}px`, top: `${top}px` });
+				bottom = Math.max(bottom, top + (current.wrapper.offsetHeight || current.viewHeight + 100));
+			}
 			panel.height = panel.element.offsetHeight || (panel.closed ? 336 : Math.max(120, ...panel.members.map(board => board.viewHeight + 100)) + (panel.body ? 376 : 0));
 			let memberX = panel.body ? PAD + BORDER : 0;
 			for (const board of panel.members) {
@@ -1175,7 +1350,7 @@
 			right = rootX - GAP;
 		}
 		const roots = panels.filter(panel => !parentOf(panel));
-		for (const panel of roots) { place(panel, rootX, 0); rootX += panel.width + GAP; }
+		for (const panel of roots) { place(panel, rootX, 0); rootX = panel.x + panel.width + GAP; }
 		const queue = [...roots];
 		for (let index = 0; index < queue.length; index++) {
 			const parent = queue[index];
@@ -1183,7 +1358,7 @@
 			for (const child of panels.filter(panel => parentOf(panel) === parent && !visited.has(panel))) {
 				const board = parent.members.find(board => board.artboard.file === child.design.parent.file);
 				if (!board) continue;
-				place(child, parent.x, bottom + ROW); queue.push(child);
+				place(child, parent.rowX, bottom + ROW); queue.push(child);
 			}
 		}
 		const visible = panels.filter(panel => visited.has(panel));
@@ -1196,7 +1371,7 @@
 			const targetX = child.x + child.width / 2, targetY = child.y;
 			const exitY = sourceY + 80, entryY = targetY - 80;
 			const obstacles = visible.filter(panel => panel !== parent && panel !== child && panel.y < entryY && panel.y + panel.height > exitY);
-			const blocked = obstacles.some(panel => sourceX > panel.x - PAD && sourceX < panel.x + panel.width + PAD);
+			const blocked = obstacles.some(panel => sourceX > panel.rowX - PAD && sourceX < panel.x + panel.width + PAD);
 			const lane = blocked ? right + PAD : sourceX;
 			right = Math.max(right, lane + PAD);
 			const edge = document.createElement("div"); edge.className = "gd-panel-connection";
@@ -1240,7 +1415,7 @@
 			return;
 		}
 		if (!state.manifest || state.manifest.slug !== state.slug) return;
-		if (state.boards.length === 0 && !state.systemBoard) showEmpty("This design has no artboards yet.");
+		if (state.boards.length === 0 && !state.systemBoard && !state.references.length) showEmpty("This design has no artboards yet.");
 		else {
 			els.empty.hidden = true;
 			placeBoards();
@@ -1351,6 +1526,10 @@
 				return;
 			}
 			if (typeof change.slug !== "string") return;
+			if (change.file === "references.json") {
+				if (state.viewSlug && (state.viewSlug === change.slug || state.family.some(d => d.slug === change.slug))) loadManifest(state.viewSlug, true);
+				return;
+			}
 			if (change.file === "design.json") {
 				refreshDesigns().then(() => {
 					if (state.viewSlug) return loadManifest(state.viewSlug, true);
@@ -2013,6 +2192,12 @@
 		}
 	});
 	document.addEventListener("keydown", (event) => {
+		if (state.focus && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+			if (event.defaultPrevented || event.isComposing || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
+			if (event.target?.isContentEditable || event.target?.closest?.("input, textarea, select, [role=slider], [role=tablist], [role=radiogroup]")) return;
+			if (stepProposal(event.key === "ArrowLeft" ? -1 : 1)) event.preventDefault();
+			return;
+		}
 		if (event.defaultPrevented || event.key !== "Escape") return;
 		if (event.shiftKey) {
 			if (state.compare) {
@@ -2107,6 +2292,8 @@
 		} else if (data.type === "gd:escape") {
 			if (!els.popover.hidden) closePopover();
 			else if (state.commenting) setCommenting(false);
+		} else if (data.type === "gd:step-proposal") {
+			if (board === state.focus) stepProposal(data.direction);
 		} else if (data.type === "gd:exit-focus") {
 			// Only the focused artboard may end its own focus mode.
 			if (board === state.focus) exitFocus();

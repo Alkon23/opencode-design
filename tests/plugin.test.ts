@@ -142,6 +142,59 @@ async function post(url: URL, route: string, body: unknown) {
 }
 const comment = { slug: "landing", file: "01-calm.html", selector: "#title", excerpt: "Hello", comment: "Shorter headline" };
 
+test("current design imports persist separately, stay sandboxed and delete individually", async t => {
+  const h = await host(t);
+  const url = await open(h);
+  const route = "api/designs/landing/references";
+  const base = `${url.origin}/${url.pathname.split("/")[1]}/api/designs/landing`;
+  const folder = join(h.dirs.a, ".design", "landing");
+  const manifest = readFileSync(join(folder, "design.json"), "utf8");
+  const captures = async () => (await (await fetch(`${base}/family`)).json()).designs[0].captures;
+  assert.equal(await captures(), undefined);
+  assert.equal(existsSync(join(folder, "references")), false);
+  const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aV7sAAAAASUVORK5CYII=";
+  const add = await post(url, route, { action: "add", name: "Dashboard", data });
+  assert.equal(add.status, 201);
+  const { id } = (await add.json()).capture;
+  const screenshot = await fetch(`${base}/references/${id}`);
+  assert.match(await screenshot.text(), /data:image\/png;base64,/);
+  const file = join(h.dirs.a, "export.html");
+  writeFileSync(file, "<!doctype html><h1>Menu</h1><script>alert(1)</script>");
+  await h.invoke("design_import", "ses_a", { file, referenceSlug: "landing", name: "Menu" });
+  const items = await captures();
+  assert.deepEqual(items.map((item: { name: string }) => item.name), ["Dashboard", "Menu"]);
+  const html = await fetch(`${base}/references/${items[1].id}`);
+  assert.match(html.headers.get("content-security-policy")!, /sandbox; default-src 'none'/);
+  assert.equal(await html.text(), readFileSync(file, "utf8"));
+  assert.equal((await post(url, route, { action: "add", name: "Invalid", data: "AAAA" })).status, 400);
+  assert.equal((await post(url, route, { action: "rename", id, name: "Overview" })).status, 400);
+  assert.equal((await post(url, route, { action: "replace", id, name: "New", data })).status, 400);
+  assert.deepEqual(await captures(), items);
+  assert.equal((await post(url, route, { action: "remove", id })).status, 200);
+  assert.deepEqual(await captures(), [items[1]]);
+  assert.equal((await fetch(`${base}/references/${id}`)).status, 404);
+  for (const item of await captures()) assert.equal((await post(url, route, { action: "remove", id: item.id })).status, 200);
+  assert.equal(await captures(), undefined);
+  assert.equal(readFileSync(join(folder, "design.json"), "utf8"), manifest);
+  assert.equal(h.prompts.length, 0);
+});
+
+test("capture requests use the originating session, deduplicate retries and reject a moved session", async t => {
+  const h = await host(t);
+  const url = await open(h);
+  await open(h, "ses_b");
+  const route = "api/designs/landing/references";
+  const body = { action: "capture", id: "test", screen: "Dashboard with menu open", name: "Menu" };
+  for (let i = 0; i < 2; i++) assert.equal((await post(url, route, body)).status, 202);
+  assert.equal(h.prompts.length, 1);
+  assert.equal(h.prompts[0].sessionID, "ses_a");
+  assert.match(String(h.prompts[0].text), /"referenceSlug":"landing"/);
+  assert.equal(existsSync(join(h.dirs.a, ".design", "landing", "references.json")), false);
+  h.sessions.get("ses_a")!.location.directory = h.dirs.b;
+  assert.equal((await post(url, route, { ...body, id: "moved" })).status, 400);
+  assert.equal(h.prompts.length, 1);
+});
+
 test("import command and tool copy one original snapshot and use session permissions", async t => {
   const h = await host(t);
   const source = join(h.dirs.b, "My  snapshot.html");

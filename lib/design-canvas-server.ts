@@ -8,6 +8,8 @@ import { dirname, extname, isAbsolute, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PAGE_REQUEST_ID, PageRequestConflict, sendDesignPage, type DesignPageRequest } from "./design-pages.ts";
 import { locateDesignFile, readDesignFile, replaceDesignFile } from "./design-comments.ts";
+import { captureDocument, captureName, changeCapture, listCaptures, type CaptureRequest } from "./design-references.ts";
+import { MAX_IMPORT_BYTES } from "./design-import.ts";
 import { DESIGN_COMMENTS_FILE, SYSTEM_COMMENTS_FILE, DESIGN_COMMENT_LIMITS, DESIGN_SCREENSHOT_TYPES, DesignCommentsError, MAX_DESIGN_SCREENSHOT_BYTES, createDesignCommentStore, createSystemCommentStore, designCommentTarget, isDesignCommentId, serializeDesignWrite, truncateUtf16, type DesignCommentInput, type DesignCommentTarget, type StoredDesignComment } from "./design-comments.ts";
 import { DesignHandoffsError, createDesignHandoffStore, sendDesignHandoff, type DesignHandoffDelivery } from "./design-handoffs.ts";
 import { createDesignStatusStore, DESIGN_STATUS_FILE } from "./design-status.ts";
@@ -112,6 +114,7 @@ export type DesignCanvasServerOptions = {
 	onImplement?: (request: DesignImplementRequest) => DesignHandoffDelivery | Promise<DesignHandoffDelivery>;
 	onPage?: (request: DesignPageRequest) => Promise<unknown>;
 	onSync?: (requestID: string) => Promise<unknown>;
+	onCapture?: (request: CaptureRequest) => Promise<unknown>;
 	onImplementMany?: (targets: DesignImplementRequest[]) => DesignHandoffDelivery | Promise<DesignHandoffDelivery>;
 	onImplementScope?: (slug: string, request: DesignScopeRequest) => Promise<DesignHandoffDelivery>;
 	initialSlug?: string;
@@ -820,7 +823,44 @@ export async function startDesignCanvasServer(options: DesignCanvasServerOptions
 		if (parent && reference && parent.slug !== slug && !result.some(design => design.slug === parent.slug)) {
 			result.unshift({ ...parent, artboards: [reference] });
 		}
-		return { designs: result, warnings };
+		const designs = await Promise.all(result.map(async design => {
+			try {
+				const captures = await listCaptures(designRoot, design.slug);
+				return captures.length ? { ...design, captures } : design;
+			} catch {
+				warnings.push(`Unable to load references for ${design.slug}.`);
+				return design;
+			}
+		}));
+		return { designs, warnings };
+	}
+
+	async function updateReference(req: IncomingMessage, res: ServerResponse, slug: string) {
+		await readManifest(slug);
+		const body = await readJsonObject(req, false, Math.ceil(MAX_IMPORT_BYTES / 3) * 4 + 4096);
+		const { action, id, screen, data } = body;
+		try {
+			if (action !== "add" && (typeof id !== "string" || !PAGE_REQUEST_ID.test(id))) throw new Error("Invalid request ID.");
+			if (action === "remove" && typeof id === "string") {
+				await changeCapture(designRoot, slug, { action, id });
+				return reply(res, 200, { removed: id });
+			}
+			const name = captureName(body.name);
+			if (action === "capture" && typeof id === "string") {
+				if (typeof screen !== "string" || !screen.trim() || screen.length > 2000) throw new Error("Describe the screen to capture.");
+				if (!options.onCapture) throw new HttpError(501, "capture-unavailable");
+				await options.onCapture({ slug, id, name, screen });
+				return reply(res, 202, { queued: true });
+			}
+			if (action !== "add") throw new Error("Unknown reference action.");
+			if (typeof data !== "string" || data.length % 4 || /[^A-Za-z0-9+/=]/.test(data)) throw new Error("Invalid reference upload.");
+			const bytes = Buffer.from(data, "base64");
+			if (bytes.toString("base64") !== data) throw new Error("Invalid reference upload.");
+			return reply(res, 201, { capture: await changeCapture(designRoot, slug, { action, name, bytes }) });
+		} catch (error) {
+			if (error instanceof HttpError) throw error;
+			throw new HttpError(400, "reference-failed", { error: "reference-failed", reason: error instanceof Error ? error.message : "Reference update failed." });
+		}
 	}
 
 	async function implement(req: IncomingMessage, res: ServerResponse, slug: string): Promise<void> {
@@ -963,6 +1003,9 @@ export async function startDesignCanvasServer(options: DesignCanvasServerOptions
 
 	/** POST route table over raw segments after the token. */
 	function postRoute(rest: string[]): Handler | undefined {
+		if (rest.length === 4 && rest[0] === "api" && rest[1] === "designs" && rest[3] === "references" && SLUG.test(rest[2])) {
+			return (req, res) => updateReference(req, res, rest[2]);
+		}
 		if (rest.length === 4 && rest[0] === "api" && rest[1] === "designs" && rest[3] === "discard") {
 			const slug = safeSegment(rest[2]);
 			if (!slug || !SLUG.test(slug)) return undefined;
@@ -1127,6 +1170,16 @@ export async function startDesignCanvasServer(options: DesignCanvasServerOptions
 			return async (_req, res) => reply(res, 200, { exists: (await resolveSystem()) !== undefined, file: SYSTEM_FILE, ...SYSTEM_BOARD });
 		}
 		if (head === "api" && tail[0] === "designs") {
+			if (tail.length === 4 && tail[2] === "references" && SLUG.test(tail[1])) {
+				return async (_req, res) => {
+					const document = await captureDocument(designRoot, tail[1], tail[3]);
+					if (!document) throw new HttpError(404, "not-found");
+					raw(res, document, {
+						"Content-Type": "text/html; charset=utf-8",
+						"Content-Security-Policy": "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline' data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
+					});
+				};
+			}
 			if (tail.length === 3 && tail[2] === "family") {
 				const slug = safeSegment(tail[1]);
 				return slug && SLUG.test(slug) ? async (_req, res) => reply(res, 200, await family(slug)) : undefined;
