@@ -581,6 +581,37 @@ test("removing an unsent comment updates the list, pins and Send feedback count"
 	assert.match(get("gd-status").textContent, /Comment removed/);
 });
 
+test("unsent feedback can be edited in place, survives refresh and is only saved on submit", async () => {
+	const path = "/t/api/designs/alpha/comments";
+	const draft = { id: "element1", file: "01-a.html", selector: "#hero", comment: "Original", screenshot: ".screenshots/element1.png", status: "open", sentAt: null };
+	const updated = { ...draft, comment: "Revised" };
+	const canvas = await loadCanvas(300, { [path]: { comments: [draft] }, [`${path}/${draft.id}/edit`]: { ok: true, comment: updated } });
+	const list = canvas.document.getElementById("gd-comment-list");
+	const send = canvas.document.getElementById("gd-send-all");
+	const actions = () => withClass(list, "gd-comment-actions")[0].children;
+	const editor = () => withClass(list, "gd-comment-edit")[0];
+	assert.deepEqual(actions().map(button => button.textContent), ["Resolve", "Edit", "Remove"]);
+	actions()[1].dispatch("click");
+	assert.equal(send.disabled, true);
+	assert.equal(editor().children[0].value, draft.comment);
+	editor().children[0].value = "Discard this edit";
+	actions()[1].dispatch("click");
+	assert.equal(withClass(list, "gd-comment-text")[0].textContent, draft.comment);
+	assert.equal(canvas.posts.length, 0);
+
+	actions()[1].dispatch("click");
+	editor().children[0].value = " Revised ";
+	await canvas.serverEvent("change", { slug: "alpha", file: "comments.json" });
+	assert.equal(editor().children[0].value, " Revised ");
+	assert.equal(withClass(list, "gd-comment-shot")[0].src, `${path}/${draft.id}/screenshot`);
+	editor().dispatch("submit");
+	await flush();
+	assert.deepEqual(canvas.posts, [{ url: `${path}/${draft.id}/edit`, body: { original: "Original", comment: "Revised" } }]);
+	assert.equal(withClass(list, "gd-comment-text")[0].textContent, updated.comment);
+	assert.equal(send.disabled, false);
+	assert.equal(send.textContent, "Send feedback (1)");
+});
+
 test("changing designs closes a general draft and system-only views disable general comments", async () => {
 	const canvas = await loadCanvas();
 	const get = (id: string) => canvas.document.getElementById(id);

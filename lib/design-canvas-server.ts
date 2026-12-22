@@ -106,6 +106,8 @@ export type DesignCanvasServerOptions = {
 	onComment: (comment: DesignComment) => void | Promise<void>;
 	/** "Send all": every open unsent comment of one design, as one batch. */
 	onComments?: (batch: DesignComment[]) => void | Promise<void>;
+	/** True when an earlier admission attempt may already have queued this comment. */
+	hasCommentDelivery?: (slug: string, id: string, system: boolean) => Promise<boolean>;
 	/**
 	 * "Implement this": an artboard of the manifest, already validated and recorded as handed off
 	 * in handoffs.json. It answers whether the handoff was queued behind a busy agent; a throw
@@ -695,6 +697,13 @@ export async function startDesignCanvasServer(options: DesignCanvasServerOptions
 		return { mimeType, data: bytes };
 	}
 
+	function commentText(value: unknown): string {
+		if (typeof value !== "string") throw new HttpError(400, "invalid-comment");
+		const text = value.replace(/\r\n?/g, "\n").trim();
+		if (!text || text.length > LIMITS.comment) throw new HttpError(400, "invalid-comment");
+		return text;
+	}
+
 	async function receiveComment(req: IncomingMessage, res: ServerResponse): Promise<void> {
 		const body = await readJsonObject(req, false, LIMITS.commentBodyBytes);
 		// Only the screenshot gets the larger allowance; the rest of the body keeps the usual limit.
@@ -706,9 +715,7 @@ export async function startDesignCanvasServer(options: DesignCanvasServerOptions
 		if (scope !== "element" && scope !== "general" && scope !== "system") throw new HttpError(400, "invalid-scope");
 		const system = scope === "system";
 		if (system ? body.slug !== undefined : typeof body.slug !== "string" || !SLUG.test(body.slug)) throw new HttpError(400, "invalid-slug");
-		if (typeof body.comment !== "string") throw new HttpError(400, "invalid-comment");
-		const comment = body.comment.replace(/\r\n?/g, "\n").trim();
-		if (comment.length < 1 || comment.length > LIMITS.comment) throw new HttpError(400, "invalid-comment");
+		const comment = commentText(body.comment);
 		let target: DesignCommentTarget;
 		if (scope === "system") {
 			if (body.file !== undefined || !(await resolveSystem())) throw new HttpError(400, "invalid-system-target");
@@ -943,6 +950,24 @@ export async function startDesignCanvasServer(options: DesignCanvasServerOptions
 		}, system);
 	}
 
+	async function editComment(req: IncomingMessage, res: ServerResponse, slug: string, id: string, system = false): Promise<void> {
+		// Two comment strings can be up to six JSON bytes per UTF-16 code unit.
+		const body = await readJsonObject(req, false, 32 * 1024);
+		const text = commentText(body.comment);
+		const original = body.original;
+		if (typeof original !== "string" || !original || original.length > LIMITS.comment) throw new HttpError(400, "invalid-original-comment");
+		return exclusive(slug, async () => {
+			if (await options.hasCommentDelivery?.(slug, id, system)) throw new HttpError(409, "comment-delivery-started", {
+				error: "comment-delivery-started", reason: "Delivery was already attempted. Retry Send feedback to confirm the original comment.",
+			});
+			const result = await (system ? systemStore : store).editUnsent(slug, id, original, text).catch(storeFailure);
+			if (result === "not-found") throw new HttpError(404, "not-found");
+			if (result === "already-sent") throw new HttpError(409, "already-sent", { error: "already-sent", reason: "This comment was already sent." });
+			if (result === "changed") throw new HttpError(409, "comment-changed", { error: "comment-changed", reason: "This comment changed in another canvas. Cancel and reopen Edit to use the latest text." });
+			reply(res, 200, { ok: true, comment: result });
+		}, system);
+	}
+
 	function broadcast(chunk: string): void {
 		for (const client of clients) client.write(chunk);
 	}
@@ -1153,6 +1178,7 @@ export async function startDesignCanvasServer(options: DesignCanvasServerOptions
 			const id = rest[3] && safeSegment(rest[3]);
 			if (rest.length === 5 && rest[4] === "status" && id && isDesignCommentId(id)) return (req, res) => changeStatus(req, res, "", id, true);
 			if (rest.length === 5 && rest[4] === "remove" && id && isDesignCommentId(id)) return (req, res) => removeComment(req, res, "", id, true);
+			if (rest.length === 5 && rest[4] === "edit" && id && isDesignCommentId(id)) return (req, res) => editComment(req, res, "", id, true);
 		}
 		if (rest.length === 4 && rest[0] === "api" && rest[1] === "designs" && rest[3] === "implement") {
 			const slug = safeSegment(rest[2]);
@@ -1167,6 +1193,7 @@ export async function startDesignCanvasServer(options: DesignCanvasServerOptions
 			if (!id || !isDesignCommentId(id)) return undefined;
 			if (rest[5] === "status") return (req, res) => changeStatus(req, res, slug, id);
 			if (rest[5] === "remove") return (req, res) => removeComment(req, res, slug, id);
+			if (rest[5] === "edit") return (req, res) => editComment(req, res, slug, id);
 		}
 		return undefined;
 	}

@@ -84,6 +84,7 @@ export interface DesignCommentStore {
 	/** The design's comments; a missing comments.json is an empty document. */
 	read(slug: string): Promise<DesignCommentsDocument>;
 	add(slug: string, input: DesignCommentInput): Promise<StoredDesignComment>;
+	editUnsent(slug: string, id: string, original: string, text: string): Promise<StoredDesignComment | "not-found" | "already-sent" | "changed">;
 	removeUnsent(slug: string, id: string): Promise<"removed" | "not-found" | "already-sent">;
 	setStatus(slug: string, ids: readonly string[], status: DesignCommentStatus): Promise<{ updated: StoredDesignComment[]; unknown: string[] }>;
 	/** Stamps sentAt on comments that have none yet. */
@@ -409,6 +410,19 @@ function createCommentStore(designRoot: string, deps: DesignCommentStoreDeps, sy
 					throw error;
 				}
 				return comment;
+			});
+		},
+
+		async editUnsent(slug, id, original, text) {
+			if (typeof text !== "string" || !text.trim() || text.length > DESIGN_COMMENT_LIMITS.comment) throw new DesignCommentsError("invalid-input", "Invalid comment text");
+			return mutate<StoredDesignComment | "not-found" | "already-sent" | "changed">(slug, (document) => {
+				const comment = document.comments.find((entry) => entry.id === id);
+				if (!comment) return { result: "not-found", write: false };
+				if (comment.sentAt !== null) return { result: "already-sent", write: false };
+				if (comment.comment === text) return { result: comment, write: false };
+				if (comment.comment !== original) return { result: "changed", write: false };
+				comment.comment = text;
+				return { result: comment, write: true };
 			});
 		},
 

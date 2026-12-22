@@ -562,8 +562,14 @@ button:disabled { opacity: 0.5; cursor: default; }
 .gd-badge-detached { color: var(--gd-danger); border-color: var(--gd-danger); }
 .gd-badge-sent { color: var(--gd-success); border-color: var(--gd-success); }
 
+.gd-comment-edit { padding-inline: 8px; }
+.gd-comment-edit textarea { width: 100%; padding: 6px 8px; resize: vertical; }
+.gd-comment-edit p { margin: 4px 0; overflow-wrap: anywhere; }
+.gd-comment-edit p:empty { display: none; }
+.gd-comment-edit .gd-comment-actions { padding-inline: 0; }
 .gd-comment-actions {
 	display: flex;
+	flex-wrap: wrap;
 	justify-content: flex-end;
 	gap: 6px;
 	padding: 0 8px 8px;

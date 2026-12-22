@@ -209,6 +209,7 @@ export interface DesignCanvasDeps {
 	/** Queue design-system extraction in the explicitly bound originating session. */
 	onSync?: (requestID: string) => Promise<unknown>;
 	onCapture?: (request: import("./design-references.ts").CaptureRequest) => Promise<unknown>;
+	hasCommentDelivery?: DesignCanvasServerOptions["hasCommentDelivery"];
 }
 
 /**
@@ -264,6 +265,7 @@ export function createDesignCanvas(deliver: (message: DesignSessionContent, comm
 				sessionID: deps.sessionID,
 				onSync: deps.onSync,
 				onCapture: deps.onCapture,
+				hasCommentDelivery: deps.hasCommentDelivery,
 				onPage: async (page) => deliver([{ type: "text", text: designPagePrompt(page) }], undefined, page),
 				onImplementScope: async (slug, request) => deliver(designScopeMessage(slug, request)),
 				onImplementMany: async (targets) => {

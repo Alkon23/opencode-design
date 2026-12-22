@@ -562,7 +562,36 @@ test("draft removal persists for design and system feedback and excludes removed
 	assert.deepEqual(storedComments(root).map((comment) => comment.id), [keep]);
 });
 
-test("a removal racing an in-flight send cannot erase the sent comment", async (t) => {
+test("draft edits preserve the target and screenshot and send the new text in either scope", async (t) => {
+	const { port, root, batches } = await start(t);
+	writeFileSync(join(root, "system.html"), SYSTEM_HTML);
+	for (const [path, input] of [
+		["api/designs/alpha/comments", { ...VALID, screenshot: SHOT }],
+		["api/designs/alpha/comments", { slug: "alpha", scope: "general", comment: "General feedback" }],
+		["api/system/comments", { scope: "system", selector: "h1", comment: "System feedback" }],
+	] as const) {
+		const saved = await postComment(port, { ...input, mode: "collect" });
+		assert.equal(saved.status, 201);
+		const { id } = JSON.parse(saved.body);
+		const edit = `${path}/${id}/edit`;
+		const { comments } = JSON.parse((await rawRequest(port, `/${TOKEN}/${path}`)).body);
+		const before = comments.find((entry: Stored) => entry.id === id);
+		assert.equal((await postJson(port, edit, { original: before.comment, comment: "  " })).status, 400);
+		assert.equal((await postJson(port, edit, { original: "Older text", comment: "Cannot overwrite" })).status, 409);
+		const body = { original: before.comment, comment: " Revised\r\ntext " };
+		assert.equal((await postJson(port, edit, body, { Origin: "http://evil.example" })).status, 403);
+		const revised = await postJson(port, edit, body);
+		assert.equal(revised.status, 200);
+		assert.deepEqual(JSON.parse(revised.body).comment, { ...before, comment: "Revised\ntext" });
+		assert.equal((await postJson(port, edit, body)).status, 200, "repeating a saved edit is safe");
+		assert.equal((await postJson(port, `${path}/send-all`, {})).status, 202);
+		assert.equal(batches.at(-1)?.[0].comment, "Revised\ntext");
+		if ("screenshot" in input) assert.ok(batches.at(-1)?.[0].screenshot?.data);
+		assert.equal((await postJson(port, edit, { original: "Revised\ntext", comment: "Too late" })).status, 409);
+	}
+});
+
+test("draft changes racing an in-flight send cannot alter the sent comment", async (t) => {
 	const { root } = fixture(t);
 	let started!: () => void;
 	let release!: () => void;
@@ -579,15 +608,18 @@ test("a removal racing an in-flight send cannot erase the sent comment", async (
 	const send = postJson(server.port, `${design}/send-all`, {});
 	await deliveryStarted;
 	const remove = postJson(server.port, `${design}/${id}/remove`, {});
+	const edit = postJson(server.port, `${design}/${id}/edit`, { original: VALID.comment, comment: "Too late" });
 	try {
-		const result = await Promise.race([remove, new Promise<"waiting">((resolve) => setTimeout(() => resolve("waiting"), 50))]);
-		assert.equal(result, "waiting", "removal must wait for the delivery lock");
+		const result = await Promise.race([remove, edit, new Promise<"waiting">((resolve) => setTimeout(() => resolve("waiting"), 50))]);
+		assert.equal(result, "waiting", "both changes must wait for the delivery lock");
 	} finally {
 		release();
 	}
 	assert.equal((await send).status, 202);
 	assert.equal((await remove).status, 409);
+	assert.equal((await edit).status, 409);
 	assert.ok(storedComments(root)[0].sentAt);
+	assert.equal(storedComments(root)[0].comment, VALID.comment.trim());
 });
 
 // Advisory 4: a canvas opened through localhost posts with its own localhost origin.

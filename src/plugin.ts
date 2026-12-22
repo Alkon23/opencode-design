@@ -181,6 +181,10 @@ export async function setupDesign(ctx: Context, deps: DesignPluginDeps = {}): Pr
     }
   }
 
+  function commentDeliveryKey(directory: string, slug: string, id: string, system: boolean) {
+    return `delivery/${createHash("sha256").update(JSON.stringify([directory, system ? { scope: "system" } : slug, id])).digest("hex")}`;
+  }
+
   async function deliverComments(sessionID: SessionID, directory: string, comments: DesignComment[]) {
     // Journal membership BEFORE admission. If admission succeeds but its response is
     // lost, a retry (even Send now -> Send all with new comments) reuses the old inbox ID.
@@ -189,7 +193,7 @@ export async function setupDesign(ctx: Context, deps: DesignPluginDeps = {}): Pr
       directory, sessionID, comments.map((c) => [c.scope === "system" ? { scope: "system" } : c.slug, c.id]).sort(),
     ])).digest("hex")}`;
     for (const comment of comments) {
-      const key = `delivery/${createHash("sha256").update(JSON.stringify([directory, comment.scope === "system" ? { scope: "system" } : comment.slug, comment.id])).digest("hex")}`;
+      const key = commentDeliveryKey(directory, comment.slug, comment.id, comment.scope === "system");
       const saved = await ctx.storage.get(key);
       let owner: SessionID = sessionID;
       let id = freshID;
@@ -273,6 +277,7 @@ export async function setupDesign(ctx: Context, deps: DesignPluginDeps = {}): Pr
           (content, comments, page) => page ? deliverPage(sessionID, directory, content, page) : comments ? deliverComments(sessionID, directory, comments) : deliver(sessionID, directory, content),
           { ...deps, sessionID, onSync: requestID => deliverCanvasRequest(sessionID, directory, requestID),
             onCapture: request => deliverCanvasRequest(sessionID, directory, request),
+            hasCommentDelivery: async (slug, id, system) => (await ctx.storage.get(commentDeliveryKey(directory, slug, id, system))) !== undefined,
             ...(ctx.options.openBrowser === false ? { openBrowser: async () => ({ opened: false }) } : {}) },
         ),
       };

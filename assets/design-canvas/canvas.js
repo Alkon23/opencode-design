@@ -1723,8 +1723,10 @@
 
 	const busyFeedback = new Set();
 	let commentsRequest = 0;
+	let commentEdit = null;
 
-	function renderList() {
+	function renderList(focusId) {
+		const path = commentsPath();
 		const open = state.comments.filter((comment) => comment.status === "open");
 		const resolved = state.comments.filter((comment) => comment.status === "resolved");
 		els.filterOpen.textContent = `Open (${open.length})`;
@@ -1733,9 +1735,12 @@
 		els.filterResolved.setAttribute("aria-pressed", String(state.filter === "resolved"));
 		const unsent = open.filter((comment) => comment.sentAt === null).length;
 		els.sendAll.textContent = `Send feedback (${unsent})`;
-		const busy = busyFeedback.has(commentsPath());
-		els.sendAll.disabled = busy || unsent === 0;
+		const busy = busyFeedback.has(path);
 		const shown = state.filter === "open" ? open : resolved;
+		if (commentEdit && (commentEdit.path !== path || !shown.some(comment => comment.id === commentEdit.id && comment.sentAt === null))) commentEdit = null;
+		els.sendAll.disabled = busy || Boolean(commentEdit) || unsent === 0;
+		const active = document.activeElement;
+		let restoreFocus = commentEdit?.form.contains(active) ? active : null;
 		els.panelEmpty.hidden = shown.length > 0;
 		els.panelEmpty.textContent = state.comments.length === 0
 			? systemFeedback() ? "No system comments yet. Annotate the system board or add a Design system comment. Application styles remain unchanged." : "No comments yet. Select an element in Comment mode, or add a General comment for all proposals."
@@ -1765,11 +1770,15 @@
 			};
 			badge(comment.sentAt ? "Sent" : "Not sent", comment.sentAt ? "sent" : "unsent");
 			if (isDetached(comment)) badge("Detached", "detached");
-			const text = document.createElement("span");
-			text.className = "gd-comment-text";
-			text.style.display = "block";
-			text.textContent = comment.comment;
-			show.append(meta, text);
+			const editing = commentEdit?.id === comment.id;
+			show.append(meta);
+			if (!editing) {
+				const text = document.createElement("span");
+				text.className = "gd-comment-text";
+				text.style.display = "block";
+				text.textContent = comment.comment;
+				show.append(text);
+			}
 			if (comment.screenshot) {
 				const shot = document.createElement("img");
 				shot.className = "gd-comment-shot";
@@ -1779,6 +1788,10 @@
 				show.append(shot);
 			}
 			show.addEventListener("click", () => selectComment(comment.id, { scroll: true, focusList: false }));
+			if (editing) {
+				item.append(show, commentEdit.form);
+				return item;
+			}
 			const actions = document.createElement("div");
 			actions.className = "gd-comment-actions";
 			const toggle = document.createElement("button");
@@ -1789,6 +1802,14 @@
 			toggle.addEventListener("click", () => setCommentStatus(comment.id, next));
 			actions.append(toggle);
 			if (comment.sentAt === null) {
+				const edit = document.createElement("button");
+				edit.type = "button";
+				edit.textContent = "Edit";
+				edit.disabled = busy || Boolean(commentEdit);
+				edit.setAttribute("aria-label", `Edit comment ${commentNumber(comment)}`);
+				edit.addEventListener("click", () => startCommentEdit(comment));
+				actions.append(edit);
+				if (focusId === comment.id) restoreFocus = edit;
 				const remove = document.createElement("button");
 				remove.type = "button";
 				remove.textContent = "Remove";
@@ -1800,6 +1821,81 @@
 			item.append(show, actions);
 			return item;
 		}));
+		restoreFocus?.focus();
+	}
+
+	function startCommentEdit(comment) {
+		const path = commentsPath();
+		if (commentEdit || busyFeedback.has(path)) return;
+		const form = document.createElement("form");
+		form.className = "gd-comment-edit";
+		const text = document.createElement("textarea");
+		text.value = comment.comment;
+		text.required = true;
+		text.maxLength = LIMITS.comment;
+		text.rows = 3;
+		text.setAttribute("aria-label", `Edit text of comment ${commentNumber(comment)}`);
+		const message = document.createElement("p");
+		message.className = "gd-error";
+		message.setAttribute("role", "status");
+		const actions = document.createElement("div");
+		actions.className = "gd-comment-actions";
+		const save = document.createElement("button");
+		save.type = "submit";
+		save.textContent = "Save";
+		const cancel = document.createElement("button");
+		cancel.type = "button";
+		cancel.textContent = "Cancel";
+		actions.append(save, cancel);
+		form.append(text, message, actions);
+		const edit = commentEdit = { path, id: comment.id, form };
+		const close = () => {
+			if (commentEdit !== edit) return;
+			commentEdit = null;
+			renderList(comment.id);
+		};
+		cancel.addEventListener("click", close);
+		form.addEventListener("keydown", event => {
+			if (event.key !== "Escape" || event.shiftKey || save.disabled) return;
+			event.preventDefault();
+			event.stopPropagation();
+			close();
+		});
+		form.addEventListener("submit", async event => {
+			event.preventDefault();
+			if (commentEdit !== edit || busyFeedback.has(path)) return;
+			const value = text.value.trim();
+			if (!value || value.length > LIMITS.comment) {
+				message.textContent = `Write a comment of 1 to ${LIMITS.comment} characters.`;
+				return;
+			}
+			busyFeedback.add(path);
+			save.disabled = cancel.disabled = text.disabled = true;
+			message.textContent = "";
+			const result = await postJson(`${path}/${encodeURIComponent(comment.id)}/edit`, { original: comment.comment, comment: value })
+				.catch(error => ({ ok: false, body: { error: error.message } }));
+			busyFeedback.delete(path);
+			save.disabled = cancel.disabled = text.disabled = false;
+			if (path !== commentsPath()) return;
+			if (!result.ok || !result.body.comment) {
+				const reason = result.body.reason || result.body.error || "Unable to save the comment.";
+				message.textContent = reason;
+				if (result.status === 404 || result.status === 409) {
+					setStatus(reason, true);
+					await loadComments();
+				}
+				renderList();
+				return;
+			}
+			// An older in-flight list read must not undo the saved text.
+			commentsRequest++;
+			state.comments = state.comments.map(entry => entry.id === comment.id ? { ...entry, comment: result.body.comment.comment } : entry);
+			setStatus("Comment updated", false);
+			if (commentEdit === edit) close();
+			else renderList();
+		});
+		renderList();
+		text.focus();
 	}
 
 	function renderComments() {
@@ -1909,7 +2005,7 @@
 	}
 
 	els.sendAll.addEventListener("click", () => {
-		if (!systemFeedback() && !state.slug) return;
+		if (commentEdit || (!systemFeedback() && !state.slug)) return;
 		return feedbackAction("send-all", (reply) => {
 			if (!reply.ok) setStatus(`Comments not sent: ${reply.body.reason || reply.body.error || "error"}`, true);
 			else setStatus(reply.body.sent ? `Sent ${reply.body.sent} comment${reply.body.sent === 1 ? "" : "s"} to the session` : "No unsent comments", false);

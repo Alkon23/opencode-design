@@ -796,14 +796,21 @@ test("general feedback supports screenshots, retries, file-filtered listing, and
 test("failed batch admission keeps comments unsent and retry reuses its inbox ID", async (t) => {
   const h = await host(t);
   const url = await open(h);
-  await post(url, "api/comments", { ...comment, mode: "collect" });
+  const { id } = await (await post(url, "api/comments", { ...comment, mode: "collect" })).json();
+  const edit = `api/designs/landing/comments/${id}/edit`;
+  assert.equal((await post(url, edit, { original: comment.comment, comment: "Edited feedback" })).status, 200);
   h.failPrompt(new Error("Service unavailable"));
   assert.equal((await post(url, "api/designs/landing/comments/send-all", {})).status, 500);
   const store = createDesignCommentStore(join(h.dirs.a, ".design"));
   assert.equal((await store.listOpen("landing"))[0].sentAt, null);
+  const rejected = await post(url, edit, { original: "Edited feedback", comment: "Must not replace queued text" });
+  assert.equal(rejected.status, 409);
+  assert.equal((await rejected.json()).error, "comment-delivery-started");
   h.failPrompt();
   assert.equal((await post(url, "api/designs/landing/comments/send-all", {})).status, 202);
   assert.equal(h.prompts[0].id, h.prompts[1].id);
+  assert.equal(h.prompts[0].text, h.prompts[1].text);
+  assert.match(h.prompts[1].text, /Edited feedback/);
   assert.notEqual((await store.listOpen("landing"))[0].sentAt, null);
 });
 
