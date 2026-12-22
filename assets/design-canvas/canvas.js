@@ -1736,7 +1736,7 @@
 		const unsent = open.filter((comment) => comment.sentAt === null).length;
 		els.sendAll.textContent = `Send feedback (${unsent})`;
 		const busy = busyFeedback.has(path);
-		const shown = state.filter === "open" ? open : resolved;
+		const shown = state.filter === "open" ? open : resolved.reverse();
 		if (commentEdit && (commentEdit.path !== path || !shown.some(comment => comment.id === commentEdit.id && comment.sentAt === null))) commentEdit = null;
 		els.sendAll.disabled = busy || Boolean(commentEdit) || unsent === 0;
 		const active = document.activeElement;
