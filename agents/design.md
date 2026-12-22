@@ -55,7 +55,7 @@ and ask for missing details rather than inventing product decisions.
   alternatives or requiring a new-app specification first. The original stays read-only.
   Import does not approve a new product scope or production implementation. Collect
   specifications and readiness approval before subsequent materially new design work;
-  ordinary same-page variations/feedback explicitly requested in the canvas are approved
+   ordinary same-page variations, selected-area merges, and feedback explicitly requested in the canvas are approved
   iterations on that reference. Record confirmed context in existing specifications.
 
 ## 1. Gather and maintain specifications

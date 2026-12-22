@@ -474,6 +474,7 @@
 			board.shield.hidden = active;
 			if (!active && board.viewHeight !== boardSize(board).height) setFrameHeight(board, boardSize(board).height);
 			sendFocus(board);
+			if (mergeDraft) sendMode(board);
 		}
 		for (const control of [els.zoomOut, els.zoomIn, els.fit]) control.disabled = Boolean(focused);
 		els.design.disabled = Boolean(focused) || state.designCount === 0;
@@ -484,6 +485,7 @@
 		const hint = proposals.length > 1 ? ` · ← ${proposals.indexOf(focused) + 1}/${proposals.length} →` : "";
 		els.navMode.textContent = focused ? `Using: ${focused.artboard.title}${hint} · Shift+Esc to exit` : "Navigating";
 		els.navMode.classList.toggle("gd-using", Boolean(focused));
+		if (mergeDraft) updateMergePicker();
 	}
 
 	function enterFocus(board) {
@@ -572,7 +574,8 @@
 	}
 
 	function sendMode(board) {
-		board.frame.contentWindow?.postMessage({ type: "gd:mode", enabled: state.commenting }, "*");
+		const merging = board === state.focus && isMergeSource(board);
+		board.frame.contentWindow?.postMessage({ type: "gd:mode", enabled: merging || state.commenting, ...(merging ? { merging: true } : {}) }, "*");
 	}
 
 	function boardUrl(board) {
@@ -601,11 +604,19 @@
 		const handoff = document.createElement("div");
 		handoff.className = "gd-handoff";
 		handoff.hidden = true;
+		let mergeControl;
 		if (!system && !captures) {
 			const actions = document.createElement("div");
 			actions.className = "gd-board-actions";
 			const controls = document.createElement("div"); controls.className = "gd-proposal-controls";
-			controls.append(createImplementControl(slug, artboard), createDiscardControl(slug, artboard));
+			mergeControl = document.createElement("button");
+			mergeControl.type = "button";
+			mergeControl.className = "gd-create-merge";
+			mergeControl.textContent = "Create merged proposal";
+			mergeControl.hidden = !mergeDialog;
+			mergeControl.setAttribute("aria-label", `Create merged proposal using ${artboard.title} as base`);
+			mergeControl.addEventListener("click", () => startMerge(board));
+			controls.append(createImplementControl(slug, artboard), mergeControl, createDiscardControl(slug, artboard));
 			actions.append(handoff, controls);
 			label.append(actions);
 		}
@@ -638,7 +649,7 @@
 		const pins = document.createElement("div");
 		pins.className = "gd-pins";
 		// rects: null until the artboard reports where each commented element is.
-		const board = { slug, artboard, frame, wrapper, shield, pins, handoff, rects: null, system, viewHeight: 0 };
+		const board = { slug, artboard, frame, wrapper, shield, pins, handoff, mergeControl, rects: null, system, viewHeight: 0 };
 		if (captures) {
 			board.captures = captures;
 			wrapper.classList.add("gd-current");
@@ -1074,6 +1085,7 @@
 
 	/** The artboard (sandboxed as on the canvas) next to the running app, both at the artboard's size. */
 	function enterCompare(board, preview) {
+		if (mergeDraft) return;
 		exitCompare(false);
 		exitFocus();
 		closePopover();
@@ -1227,6 +1239,10 @@
 		els.empty.hidden = true;
 		const focusFile = state.focus && !state.focus.system ? [state.focus.slug, state.focus.artboard.file] : null;
 		state.boards = state.family.flatMap((design) => design.artboards.map((artboard) => createBoard(design.slug, artboard)));
+		for (const board of state.boards) {
+			board.mergeControl.disabled = !state.boards.some(other => other !== board && other.slug === board.slug);
+			if (board.mergeControl.disabled) board.mergeControl.title = "A merge needs another proposal for this page";
+		}
 		// A manifest reload keeps focus mode on the same artboard file while it still exists.
 		if (focusFile) state.focus = allBoards().find((board) => board.slug === focusFile[0] && board.artboard.file === focusFile[1]) ?? state.focus;
 		if (state.compare) {
@@ -1235,6 +1251,7 @@
 			else exitCompare(false);
 		}
 		placeBoards();
+		if (mergeDraft) renderMergeSources();
 		if (state.focus) requestAnimationFrame(centerFocus);
 		const warnings = [...(Array.isArray(manifest.warnings) ? manifest.warnings : []), ...(family.warnings ?? [])].filter((warning) => typeof warning === "string");
 		setStatus(warnings.length > 0 ? `design.json: ${warnings.join("; ")}` : state.boards.length === 0 ? "This design has no artboards yet." : "", warnings.length > 0);
@@ -1441,6 +1458,7 @@
 		const same = slug === state.viewSlug;
 		state.viewSlug = slug;
 		if (!same) {
+			if (mergeDraft && !mergeDraft.busy) endMerge(false);
 			closePopover();
 			els.generalComment.disabled = true;
 			exitCompare(false);
@@ -1592,7 +1610,7 @@
 		pageDraft = null;
 	}
 	function openPageDialog(board, trigger, variations = false) {
-		if (state.compare) return;
+		if (state.compare || mergeDraft) return;
 		closePopover();
 		pageDraft = { board, trigger, variations, id: `p-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`, body: null, busy: false };
 		$("gd-page-title").textContent = variations ? "Generate same-page variations" : "Design a connected page";
@@ -1954,6 +1972,193 @@
 		return { selector, excerpt, revision, rect: { x: box.x, y: box.y, width: box.width, height: box.height } };
 	}
 
+	// ---- merge proposal ---------------------------------------------------
+	const mergeDialog = $("gd-merge-dialog");
+	const mergePicker = $("gd-merge-source");
+	const mergeHint = $("gd-merge-hint");
+	const mergeReview = $("gd-merge-review");
+	const mergeNotes = $("gd-merge-notes");
+	const mergeMessage = $("gd-merge-message");
+	const mergeSend = $("gd-merge-send");
+	const mergeBack = $("gd-merge-back");
+	const mergeInstructions = "Click an area to add it. Shift-click to select its enclosing section.";
+	let mergeDraft = null;
+
+	function isMergeSource(board) {
+		return mergeDraft && !board.system && !board.captures && board.slug === mergeDraft.slug && board.artboard.file !== mergeDraft.file;
+	}
+	function updateMergePicker() {
+		const source = state.focus && isMergeSource(state.focus) ? state.focus : null;
+		mergePicker.value = source?.artboard.file ?? "";
+		mergeHint.textContent = source ? mergeInstructions : "Choose a source proposal to pick more areas.";
+	}
+	function renderMergeSources() {
+		const placeholder = document.createElement("option");
+		placeholder.value = "";
+		placeholder.textContent = "Choose a proposal";
+		placeholder.disabled = true;
+		mergePicker.replaceChildren(placeholder, ...state.boards.filter(isMergeSource).map(board => {
+			const option = document.createElement("option");
+			option.value = board.artboard.file;
+			option.textContent = board.artboard.title;
+			return option;
+		}));
+		updateMergePicker();
+	}
+	function startMerge(board) {
+		if (mergeDraft || state.compare) return;
+		const donor = state.boards.find(other => other !== board && other.slug === board.slug);
+		if (!donor) return;
+		mergeDraft = {
+			slug: board.slug, file: board.artboard.file, title: board.artboard.title,
+			sources: new Map(), viewSlug: state.viewSlug, wasFocused: state.focus === board,
+		};
+		setCommenting(false);
+		els.comment.disabled = $("gd-select-areas").disabled = $("gd-review-scope").disabled = true;
+		$("gd-merge-base").textContent = `Base: ${mergeDraft.title}`;
+		mergeNotes.value = "";
+		$("gd-merge-bar").hidden = false;
+		renderMergeSources();
+		renderMergeReview();
+		enterFocus(donor);
+		mergePicker.focus();
+	}
+	function closeMergeReview(restoreFocus = true) {
+		if (mergeDialog.hidden) return;
+		mergeDialog.close();
+		mergeDialog.hidden = true;
+		if (restoreFocus) (mergeReview.disabled ? mergePicker : mergeReview).focus();
+	}
+	function endMerge(restoreFocus) {
+		const { slug, file, wasFocused } = mergeDraft;
+		mergeDraft = null;
+		closeMergeReview(false);
+		$("gd-merge-bar").hidden = true;
+		els.comment.disabled = $("gd-select-areas").disabled = $("gd-review-scope").disabled = false;
+		allBoards().forEach(sendMode);
+		if (!restoreFocus) return;
+		const board = state.boards.find(candidate => candidate.slug === slug && candidate.artboard.file === file);
+		if (wasFocused && board) enterFocus(board);
+		else exitFocus();
+		(board?.mergeControl.disabled === false ? board.mergeControl : els.viewport).focus();
+	}
+	function mergeCount() {
+		return [...mergeDraft.sources.values()].reduce((count, source) => count + source.areas.length, 0);
+	}
+	function addMergeArea(board, pick) {
+		if (!pick.revision || /^(body|html|:root)$/i.test(pick.selector)) {
+			mergeHint.textContent = "Select a specific area inside the proposal.";
+			return;
+		}
+		const file = board.artboard.file;
+		const source = mergeDraft.sources.get(file) ?? { file, revision: pick.revision, areas: [] };
+		if (source.revision !== pick.revision) {
+			mergeHint.textContent = "This proposal changed. Remove its old picks in Review merge before reselecting.";
+			return;
+		}
+		if (source.areas.some(area => area.selector === pick.selector)) {
+			mergeHint.textContent = "This area is already selected.";
+			return;
+		}
+		if (mergeCount() >= 10) {
+			mergeHint.textContent = "Up to 10 areas can be merged. Remove a pick to add another.";
+			return;
+		}
+		source.areas.push({ selector: pick.selector, excerpt: pick.excerpt });
+		mergeDraft.sources.set(file, source);
+		mergeHint.textContent = `Added ${pick.excerpt || pick.selector} from ${board.artboard.title}.`;
+		renderMergeReview();
+	}
+	function renderMergeReview() {
+		const count = mergeCount();
+		mergeReview.textContent = `Review merge (${count})`;
+		mergeReview.disabled = count === 0;
+		if (mergeDialog.hidden) return;
+		const busy = Boolean(mergeDraft.busy);
+		mergeSend.disabled = busy || count === 0;
+		mergeBack.disabled = mergeNotes.disabled = busy;
+		$("gd-merge-summary").textContent = `Base: ${mergeDraft.title}. Areas outside the requested changes will stay as they are.`;
+		const list = $("gd-merge-areas");
+		list.replaceChildren();
+		for (const source of mergeDraft.sources.values()) {
+			const heading = document.createElement("h3");
+			const board = state.boards.find(board => isMergeSource(board) && board.artboard.file === source.file);
+			heading.textContent = board?.artboard.title ?? source.file;
+			const areas = document.createElement("ol");
+			for (const area of source.areas) {
+				const item = document.createElement("li");
+				const label = document.createElement("span");
+				label.textContent = area.excerpt ? `${area.excerpt} · ${area.selector}` : area.selector;
+				const remove = document.createElement("button");
+				remove.type = "button";
+				remove.textContent = "Remove";
+				remove.setAttribute("aria-label", `Remove ${area.excerpt || area.selector} from ${heading.textContent}`);
+				remove.disabled = busy;
+				remove.addEventListener("click", () => {
+					source.areas = source.areas.filter(candidate => candidate !== area);
+					if (!source.areas.length) mergeDraft.sources.delete(source.file);
+					mergeMessage.textContent = "";
+					renderMergeReview();
+					mergeBack.focus();
+				});
+				item.append(label, remove);
+				areas.append(item);
+			}
+			list.append(heading, areas);
+		}
+	}
+	mergePicker?.addEventListener("change", () => {
+		const board = state.boards.find(board => isMergeSource(board) && board.artboard.file === mergePicker.value);
+		if (board) enterFocus(board);
+	});
+	$("gd-merge-cancel")?.addEventListener("click", () => endMerge(true));
+	mergeReview?.addEventListener("click", () => {
+		mergeMessage.textContent = "";
+		mergeDialog.hidden = false;
+		renderMergeReview();
+		mergeDialog.showModal();
+		mergeNotes.focus();
+	});
+	mergeBack?.addEventListener("click", () => closeMergeReview());
+	mergeDialog?.addEventListener("cancel", event => {
+		event.preventDefault();
+		if (!mergeDraft.busy) closeMergeReview();
+	});
+	$("gd-merge-form")?.addEventListener("submit", async event => {
+		event.preventDefault();
+		const draft = mergeDraft;
+		if (!draft || draft.busy || !mergeCount()) return;
+		const sources = [...draft.sources.values()];
+		const payload = { file: draft.file, brief: mergeNotes.value, sources };
+		const serialized = JSON.stringify(payload);
+		draft.busy = true;
+		mergeMessage.textContent = "Checking selected areas…";
+		renderMergeReview();
+		try {
+			// An identical retry can recover a lost response after the server admitted it.
+			if (draft.sentPayload !== serialized) {
+				for (const source of sources) await validateAreaSelection({ slug: draft.slug, ...source });
+				draft.id = `m-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+				draft.sentPayload = serialized;
+			}
+			mergeMessage.textContent = "Sending merge request…";
+			const reply = await postJson(`api/designs/${encodeURIComponent(draft.slug)}/merge`, { ...payload, id: draft.id });
+			if (!reply.ok || !reply.body.ok) {
+				if (reply.status >= 400 && reply.status < 500) draft.sentPayload = null;
+				throw new Error(reply.body.reason || reply.body.error || `HTTP ${reply.status}`);
+			}
+			endMerge(state.viewSlug === draft.viewSlug);
+			showToast("Merge requested. The merged proposal will appear as a child of the base.", false);
+		} catch (error) {
+			mergeMessage.textContent = `Could not request the merge: ${error.message}`;
+		} finally {
+			if (mergeDraft === draft) {
+				draft.busy = false;
+				renderMergeReview();
+			}
+		}
+	});
+
 	// A draft belongs to one artboard revision. Never reinterpret old selectors after a refresh.
 	let scopeDraft = null;
 	let scopeBusy = false;
@@ -1961,15 +2166,15 @@
 	let scopeValidation = null;
 	let scopeValidationId = 0;
 	const scopeDialog = $("gd-scope-dialog");
-	function validateScopeDraft(draft) {
+	function validateAreaSelection(draft) {
 		const board = state.boards.find(board => board.slug === draft.slug && board.artboard.file === draft.file);
-		if (!board) return Promise.reject(new Error("Open the selected proposal before implementing its areas."));
+		if (!board) return Promise.reject(new Error(`Open ${draft.file} to verify its selected areas.`));
 		return new Promise((resolve, reject) => {
 			const id = ++scopeValidationId;
-			const timer = setTimeout(() => { scopeValidation = null; reject(new Error("Could not validate areas. Reselect them in the current preview.")); }, 3000);
+			const timer = setTimeout(() => { scopeValidation = null; reject(new Error(`Could not validate areas in ${draft.file}. Reselect them in the current preview.`)); }, 3000);
 			scopeValidation = { id, source: board.frame.contentWindow, finish(valid) {
 				clearTimeout(timer); scopeValidation = null;
-				if (valid) resolve(); else reject(new Error("Selected areas changed, disappeared or became ambiguous. Clear and reselect them."));
+				if (valid) resolve(); else reject(new Error(`Selected areas in ${draft.file} changed, disappeared or became ambiguous. Remove and reselect them.`));
 			} };
 			board.frame.contentWindow?.postMessage({ type: "gd:validate-scope", id, revision: draft.revision, areas: draft.areas }, "*");
 		});
@@ -2046,7 +2251,7 @@
 		const { slug, ...input } = scopeDraft;
 		scopeBusy = true; renderScope();
 		try {
-			await validateScopeDraft(scopeDraft);
+			await validateAreaSelection(scopeDraft);
 			const result = await postJson(`api/designs/${encodeURIComponent(slug)}/implementation-scopes`, { ...input, changes, preserve });
 			if (!result.ok) throw new Error(result.body.reason || result.body.error || "Scoped implementation request failed");
 			scopeDraft = null; $("gd-scope-changes").value = "";
@@ -2273,9 +2478,11 @@
 			return;
 		}
 		if (data.type === "gd:pick") {
-			if (!state.commenting || (state.focus && board !== state.focus)) return;
 			const pick = readPick(data);
-			if (pick) openPopover(board, pick);
+			if (!pick || (state.focus && board !== state.focus)) return;
+			if (mergeDraft) {
+				if (board === state.focus && isMergeSource(board) && mergeDialog.hidden) addMergeArea(board, pick);
+			} else if (state.commenting) openPopover(board, pick);
 		} else if (data.type === "gd:wheel") {
 			if (![data.deltaX, data.deltaY, data.deltaMode, data.x, data.y].every(isFiniteNumber)) return;
 			const frameRect = board.frame.getBoundingClientRect();

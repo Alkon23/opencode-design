@@ -258,6 +258,14 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, .gd-viewport
 .gd-discard-dialog[hidden] { display: none; }
 .gd-discard-dialog::backdrop { background: #0009; }
 .gd-discard-dialog p { white-space: normal; overflow-wrap: anywhere; }
+.gd-merge-bar[hidden] { display: none; }
+.gd-merge-bar { border-bottom-color: var(--gd-accent); }
+.gd-merge-bar p { margin: 0; }
+.gd-merge-bar select { max-width: min(240px, 60vw); }
+.gd-merge-dialog { width: min(580px, calc(100vw - 32px)); }
+.gd-merge-dialog textarea { display: block; width: 100%; }
+.gd-merge-dialog li { margin-block: 6px; overflow-wrap: anywhere; }
+.gd-merge-dialog li button { margin-inline-start: 8px; }
 #gd-reference-form label:not([hidden]) { display: grid; gap: 8px; margin: 16px 0; }
 #gd-reference-form :is(input, select, textarea) { width: 100%; min-width: 0; box-sizing: border-box; }
 #gd-reference-drop { padding: 14px; border: 1px dashed var(--gd-border); border-radius: 8px; }

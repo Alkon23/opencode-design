@@ -49,6 +49,13 @@
 		<button type="button" id="gd-pins-toggle" class="gd-toggle" aria-pressed="true">Show pins</button>
 		<p id="gd-status" class="gd-status" role="status" aria-live="polite"></p>
 	</header>
+	<section id="gd-merge-bar" class="gd-bar gd-merge-bar" aria-label="Merge proposal" hidden>
+		<strong id="gd-merge-base"></strong>
+		<label>Source proposal <select id="gd-merge-source"></select></label>
+		<p id="gd-merge-hint" role="status">Click an area to add it. Shift-click to select its enclosing section.</p>
+		<button type="button" class="gd-primary" id="gd-merge-review">Review merge (0)</button>
+		<button type="button" id="gd-merge-cancel">Cancel merge</button>
+	</section>
 	<div class="gd-main">
 		<main id="gd-viewport" class="gd-viewport" aria-label="Artboards" tabindex="0">
 			<div id="gd-request-toasts" class="gd-request-toasts" role="status" aria-live="polite" aria-relevant="additions text"></div>
@@ -83,6 +90,17 @@
 		</section>
 	</div>
 	<div id="gd-toast" class="gd-toast" role="status" aria-live="polite" hidden></div>
+	<dialog id="gd-merge-dialog" class="gd-discard-dialog gd-merge-dialog" aria-labelledby="gd-merge-title" hidden>
+		<form id="gd-merge-form">
+			<h2 id="gd-merge-title">Review merged proposal</h2>
+			<p id="gd-merge-summary"></p>
+			<div id="gd-merge-areas"></div>
+			<label for="gd-merge-notes">Placement notes (optional)</label>
+			<textarea id="gd-merge-notes" rows="3" maxlength="4000" placeholder="Replace the base hero with the hero from Proposal B."></textarea>
+			<p id="gd-merge-message" role="status"></p>
+			<div class="gd-popover-actions"><button type="button" id="gd-merge-back">Back to picking</button><button type="submit" class="gd-primary" id="gd-merge-send">Request merged proposal</button></div>
+		</form>
+	</dialog>
 	<dialog id="gd-scope-dialog" class="gd-discard-dialog" aria-labelledby="gd-scope-title" hidden>
 		<form id="gd-scope-form">
 			<h2 id="gd-scope-title">Implement selected areas</h2>

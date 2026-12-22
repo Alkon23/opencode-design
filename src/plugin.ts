@@ -222,6 +222,7 @@ export async function setupDesign(ctx: Context, deps: DesignPluginDeps = {}): Pr
     let owner = sessionID;
     if (saved !== undefined) {
       if (!saved || typeof saved !== "object" || !("sessionID" in saved) || typeof saved.sessionID !== "string") throw new Error("Invalid page delivery journal; refusing to redirect request");
+      if (page.mode === "merge" && saved.sessionID !== sessionID) throw new Error("The merge request belongs to a different canvas session.");
       owner = saved.sessionID as SessionID;
     } else await ctx.storage.set(key, { sessionID });
     const current = await location(owner);
@@ -229,7 +230,7 @@ export async function setupDesign(ctx: Context, deps: DesignPluginDeps = {}): Pr
     await queuePrompt(directory, { ...promptContent(content), sessionID: owner,
       id: `msg_design_page_${createHash("sha256").update(JSON.stringify([directory, page.id])).digest("hex")}` as Prompt["id"],
       delivery: "queue", skills: [{ id: skillID }], metadata: { source: "opencode-design", directory },
-    }, page.mode === "variations" ? "Generating same-page variations…" : "Generating the requested page…");
+    }, page.mode === "merge" ? "Creating a merged proposal…" : page.mode === "variations" ? "Generating same-page variations…" : "Generating the requested page…");
     return { queued: true };
   }
 

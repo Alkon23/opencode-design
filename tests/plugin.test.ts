@@ -262,6 +262,53 @@ test("same-page variations reserve a connected child without changing the refere
   assert.equal(h.prompts.length, 2);
 });
 
+test("merge validates donors and queues one connected proposal in the originating session", async t => {
+  const h = await host(t);
+  const root = join(h.dirs.a, ".design");
+  const dir = join(root, "landing");
+  const manifestPath = join(dir, "design.json");
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  const donors = { "02-hero.html": '<header id="hero">Welcome</header>', "03-pricing.html": '<section id="pricing">Plans</section>' };
+  for (const [file, html] of Object.entries(donors)) {
+    writeFileSync(join(dir, file), html);
+    manifest.artboards.push({ ...manifest.artboards[0], file });
+  }
+  const before = JSON.stringify(manifest);
+  writeFileSync(manifestPath, before);
+  const url = await open(h);
+  const path = "api/designs/landing/merge";
+  const sources = await Promise.all(Object.keys(donors).map(async (file, index) => ({
+    file, revision: await designScopeRevision(root, "landing", file),
+    areas: [index === 0 ? { selector: "#hero", excerpt: "Welcome" } : { selector: "#pricing", excerpt: "Plans" }],
+  })));
+  const request = { id: "merge-test", file: "01-calm.html", brief: "Replace the hero and pricing sections.", sources };
+  assert.equal((await post(url, path, { ...request, file: sources[0].file })).status, 400);
+  assert.equal((await post(url, path, { ...request, sources: [{ ...sources[0], file: "sub/unused.html" }] })).status, 409);
+  assert.equal((await post(url, path, { ...request, sources: [{ ...sources[0], revision: "a".repeat(64) }] })).status, 409);
+  assert.equal(h.prompts.length, 0);
+  assert.equal(existsSync(join(root, "page-merge-test")), false);
+
+  h.failPrompt(new Error("Lost admission response"));
+  assert.equal((await post(url, path, request)).status, 500);
+  h.failPrompt();
+  const results = await Promise.all([post(url, path, request), post(url, path, request)]);
+  assert.ok(results.every(result => result.status === 202));
+  assert.equal((await results[0].json()).slug, "page-merge-test");
+  assert.equal(h.prompts.length, 2);
+  assert.equal(h.prompts[1].id, h.prompts[0].id);
+  assert.equal(h.prompts[1].sessionID, "ses_a");
+  assert.match(h.prompts[1].text, /exactly one merged proposal/);
+  assert.match(h.prompts[1].text, /02-hero.html.*#hero/);
+  assert.match(h.prompts[1].text, /03-pricing.html.*#pricing/);
+  assert.match(h.prompts[1].text, /01-merged.html/);
+  const child = JSON.parse(readFileSync(join(root, "page-merge-test", "design.json"), "utf8"));
+  assert.deepEqual(child.parent, { slug: "landing", file: request.file });
+  assert.equal(child.requestId, request.id);
+  assert.equal(readFileSync(manifestPath, "utf8"), before);
+  for (const [file, html] of Object.entries(donors)) assert.equal(readFileSync(join(dir, file), "utf8"), html);
+  assert.equal((await post(url, path, { ...request, sources: [sources[0]] })).status, 409);
+});
+
 test("canvas sync queues the slash-command workflow to its origin and retries with one inbox identity", async t => {
   const h = await host(t);
   const url = await open(h);

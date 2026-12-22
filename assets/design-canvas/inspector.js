@@ -21,6 +21,7 @@
 	let reportQueued = false;
 	let hovered = null;
 	let selected = null;
+	let merging = false;
 
 	function makeBox(color) {
 		const box = document.createElement("div");
@@ -187,7 +188,10 @@
 
 	window.addEventListener("message", (event) => {
 		if (event.source !== window.parent || !event.data || typeof event.data !== "object") return;
-		if (event.data.type === "gd:mode") setEnabled(event.data.enabled === true);
+		if (event.data.type === "gd:mode") {
+			merging = event.data.merging === true;
+			setEnabled(event.data.enabled === true);
+		}
 		else if (event.data.type === "gd:pins") setPins(event.data.pins);
 		else if (event.data.type === "gd:highlight") highlight(event.data.id);
 		else if (event.data.type === "gd:focus") {
@@ -242,7 +246,10 @@
 		event.preventDefault();
 		event.stopPropagation();
 		event.stopImmediatePropagation();
-		pick(targetOf(event));
+		const target = targetOf(event);
+		const parent = merging && event.shiftKey && target?.parentElement;
+		const section = parent && (parent.closest("section, article, header, footer, nav, aside, form") ?? parent);
+		pick(section && section !== document.body && section !== document.documentElement ? section : target);
 	}, true);
 
 	// While commenting, the artboard's own handlers, links and forms stay inert.

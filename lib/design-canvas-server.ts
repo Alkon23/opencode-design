@@ -1,12 +1,12 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { createDesignScopeStore, validateDesignScope, type DesignScopeRequest } from "./design-scopes.ts";
+import { createDesignScopeStore, designScopeRevision, validateDesignScope, type DesignScopeRequest } from "./design-scopes.ts";
 import { watch, type FSWatcher } from "node:fs";
 import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { open, readFile, realpath, stat, lstat, rename, unlink, mkdir } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { dirname, extname, isAbsolute, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { PAGE_REQUEST_ID, PageRequestConflict, sendDesignPage, type DesignPageRequest } from "./design-pages.ts";
+import { PAGE_REQUEST_ID, PageRequestConflict, sendDesignPage, validateMergeSources, type DesignPageRequest } from "./design-pages.ts";
 import { locateDesignFile, readDesignFile, replaceDesignFile } from "./design-comments.ts";
 import { captureDocument, captureName, changeCapture, listCaptures, type CaptureRequest } from "./design-references.ts";
 import { MAX_IMPORT_BYTES } from "./design-import.ts";
@@ -777,18 +777,50 @@ export async function startDesignCanvasServer(options: DesignCanvasServerOptions
 		}, system);
 	}
 
-	async function requestPage(req: IncomingMessage, res: ServerResponse, slug: string, variations = false): Promise<void> {
-		const body = await readJsonObject(req);
+	async function requestPage(req: IncomingMessage, res: ServerResponse, slug: string, action: "pages" | "variations" | "merge"): Promise<void> {
+		const merging = action === "merge";
+		const variations = action === "variations";
+		const body = await readJsonObject(req, false, merging ? 64 * 1024 : LIMITS.bodyBytes);
 		if (!options.onPage) throw new HttpError(501, "page-generation-unavailable");
-		if (typeof body.id !== "string" || !PAGE_REQUEST_ID.test(body.id) || typeof body.brief !== "string" || (!variations && !body.brief.trim()) || body.brief.length > 4000 || !Number.isInteger(body.count ?? 3) || Number(body.count ?? 3) < (variations ? 1 : 3) || Number(body.count ?? 3) > 12) throw new HttpError(400, "invalid-page-request");
-		const manifest = await readManifest(slug);
-		if (typeof body.file !== "string" || !manifest.artboards.some((board) => board.file === body.file) || !(await resolveInside(slug, relativeSegments(body.file) ?? []))) throw new HttpError(400, "invalid-reference");
+		const count = body.count ?? (merging ? 1 : 3);
+		if (typeof body.id !== "string" || !PAGE_REQUEST_ID.test(body.id) || typeof body.brief !== "string" || (action === "pages" && !body.brief.trim()) || body.brief.length > 4000 ||
+			(merging ? count !== 1 : !Number.isInteger(count) || Number(count) < (variations ? 1 : 3) || Number(count) > 12)) throw new HttpError(400, "invalid-page-request");
+		if (typeof body.file !== "string" || !relativeSegments(body.file)) throw new HttpError(400, "invalid-reference");
+		const parent = { slug, file: body.file };
+		const validateBase = async () => {
+			const manifest = await readManifest(slug);
+			if (!manifest.artboards.some(board => board.file === parent.file) || !(await resolveInside(slug, relativeSegments(parent.file) ?? []))) throw new HttpError(400, "invalid-reference");
+			return manifest;
+		};
+		const brief = body.brief.trim();
+		const sources = merging ? parseMergeSources(parent.file, body.sources) : undefined;
+		if (!sources) await validateBase();
 		try {
-			const page = await sendDesignPage(designRoot, { id: body.id, parent: { slug, file: body.file }, brief: body.brief.trim() || "Explore alternative layouts and styles for this same page.", count: Number(body.count ?? 3), ...(variations ? { mode: "variations" as const } : {}) }, options.onPage);
+			const request = { id: body.id, parent, count: Number(count) };
+			const page = sources
+				? await sendDesignPage(designRoot, { ...request, brief: brief || "Use the corresponding areas of the base where placement is clear.", mode: "merge", sources }, options.onPage, async () => {
+					const manifest = await validateBase();
+					for (const source of sources) {
+						const revision = manifest.artboards.some(board => board.file === source.file)
+							? await designScopeRevision(designRoot, slug, source.file).catch(() => undefined) : undefined;
+						if (revision !== source.revision) throw new HttpError(409, "stale-merge-source", {
+							error: "stale-merge-source", reason: `Proposal ${source.file} changed or is no longer available. Remove its picks and reselect from the current preview.`,
+						});
+					}
+				})
+				: await sendDesignPage(designRoot, { ...request, brief: brief || "Explore alternative layouts and styles for this same page.", ...(variations ? { mode: "variations" as const } : {}) }, options.onPage);
 			reply(res, 202, { ok: true, id: page.id, slug: page.slug });
 		} catch (error) {
+			if (error instanceof HttpError) throw error;
 			if (error instanceof PageRequestConflict) throw new HttpError(409, "page-request-changed");
 			throw new HttpError(500, "page-request-failed", { error: "page-request-failed", id: body.id, reason: error instanceof Error ? error.message : "Unable to queue page" });
+		}
+	}
+
+	function parseMergeSources(file: string, sources: unknown) {
+		try { return validateMergeSources(file, sources); }
+		catch (error) {
+			throw new HttpError(400, "invalid-merge-sources", { error: "invalid-merge-sources", reason: error instanceof Error ? error.message : "Invalid merge selections" });
 		}
 	}
 
@@ -1110,9 +1142,10 @@ export async function startDesignCanvasServer(options: DesignCanvasServerOptions
 				reply(res, 202, { ok: true, request });
 			} catch (error) { throw new HttpError(409, "scoped-implementation-failed", { error: "scoped-implementation-failed", reason: error instanceof Error ? error.message : String(error) }); }
 		};
-		if (rest.length === 4 && rest[0] === "api" && rest[1] === "designs" && (rest[3] === "pages" || rest[3] === "variations")) {
+		const pageAction = rest[3];
+		if (rest.length === 4 && rest[0] === "api" && rest[1] === "designs" && (pageAction === "pages" || pageAction === "variations" || pageAction === "merge")) {
 			const slug = safeSegment(rest[2]);
-			return slug && SLUG.test(slug) ? (req, res) => requestPage(req, res, slug, rest[3] === "variations") : undefined;
+			return slug && SLUG.test(slug) ? (req, res) => requestPage(req, res, slug, pageAction) : undefined;
 		}
 		if (rest.length === 2 && rest[0] === "api" && rest[1] === "comments") return receiveComment;
 		if (rest[0] === "api" && rest[1] === "system" && rest[2] === "comments") {

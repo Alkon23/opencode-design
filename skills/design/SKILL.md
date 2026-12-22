@@ -47,6 +47,7 @@ from production implementation. `/design` is optional; plain requests work too.
 | No sources | Design freely; propose starter tokens only for approval |
 | Another approach | Append a numbered artboard; preserve earlier ones |
 | Generate variations (refresh icon) | Generate same-page alternatives in the reserved child design using the request's exact filenames; preserve parent/requestId and leave the reference design unchanged |
+| Create merged proposal | Generate one same-page artboard in the reserved child using the specified base and donor selections. Preserve parent/requestId, all original proposals and base areas outside the requested changes. Ask before proceeding if a selection is stale or a placement is unclear. |
 | New page from a reference | Reuse the reserved child design, preserve parent/requestId, create at least the requested 3+ alternatives with the same app identity |
 | Canvas feedback | List, apply, resolve only completed comment IDs |
 | Implement | Get the tool's handoff, implement in the real stack, report progress |

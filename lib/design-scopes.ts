@@ -6,10 +6,12 @@ import { designPreviewUrlProblem, type DesignHandoffDelivery, type DesignHandoff
 
 const FILE = "implementation-scopes.json";
 const ID = /^[a-z0-9][a-z0-9-]{7,79}$/;
-export type DesignScopeInput = {
+export type DesignAreaSelection = {
 	file: string;
 	revision: string;
 	areas: Array<{ selector: string; excerpt: string }>;
+};
+export type DesignScopeInput = DesignAreaSelection & {
 	changes: string;
 	preserve: string;
 };
@@ -22,9 +24,9 @@ export type DesignScopeRequest = DesignScopeInput & {
 	previewUrl?: string;
 };
 
-export function validateDesignScope(value: unknown): DesignScopeInput {
-	if (!value || typeof value !== "object") throw new Error("Scope must be an object");
-	const input = value as DesignScopeInput;
+export function validateDesignAreas(value: unknown): DesignAreaSelection {
+	if (!value || typeof value !== "object") throw new Error("Selection must be an object");
+	const input = value as DesignAreaSelection;
 	if (!isArtboardPath(input.file) || typeof input.revision !== "string" || !/^[a-f0-9]{64}$/.test(input.revision)) throw new Error("Invalid scope file or revision");
 	if (!Array.isArray(input.areas) || input.areas.length < 1 || input.areas.length > 10) throw new Error("Select 1 to 10 areas");
 	const selectors = new Set<string>();
@@ -35,10 +37,16 @@ export function validateDesignScope(value: unknown): DesignScopeInput {
 		selectors.add(selector);
 		return { selector, excerpt: area.excerpt };
 	});
+	return { file: input.file, revision: input.revision, areas };
+}
+
+export function validateDesignScope(value: unknown): DesignScopeInput {
+	const selection = validateDesignAreas(value);
+	const input = value as DesignScopeInput;
 	for (const field of ["changes", "preserve"] as const) {
 		if (typeof input[field] !== "string" || !input[field].trim() || input[field].length > 2000) throw new Error(`${field} must contain 1 to 2000 characters`);
 	}
-	return { file: input.file, revision: input.revision, areas, changes: input.changes.trim(), preserve: input.preserve.trim() };
+	return { ...selection, changes: input.changes.trim(), preserve: input.preserve.trim() };
 }
 
 export async function designScopeRevision(root: string, slug: string, file: string): Promise<string> {

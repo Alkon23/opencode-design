@@ -154,6 +154,7 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 async function loadCanvas(firstHeight = 300, extraReplies: Record<string, unknown> = {}, legacyToastPlacement = false, confirm: (message: string) => boolean = () => false) {
 	const document = new FakeDocument();
 	document.getElementById("gd-config").textContent = JSON.stringify({ base: "/t/", slug: "alpha" });
+	document.getElementById("gd-merge-dialog").hidden = true;
 	const viewport = document.getElementById("gd-viewport");
 	const world = document.getElementById("gd-world");
 	viewport.append(world);
@@ -302,6 +303,59 @@ test("changed live selections refuse scoped submission and keep the draft for co
 	assert.equal(el("gd-review-scope").textContent, "Review areas (1)");
 	el("gd-scope-clear").dispatch("click");
 	assert.equal(el("gd-review-scope").textContent, "Review areas (0)");
+});
+
+test("merge picks areas across proposals, blocks stale picks and sends one reviewed request", async () => {
+	const path = "/t/api/designs/alpha/merge";
+	const canvas = await loadCanvas(300, {
+		[path]: { ok: true },
+		"/t/api/designs/alpha": { slug: "alpha", title: "Alpha", artboards: ["base", "hero", "pricing"].map(name => ({ file: `${name}.html`, title: name, width: 400, height: 300 })) },
+	});
+	const el = (id: string) => canvas.document.getElementById(id);
+	const [base, hero, pricing] = canvas.boards.map(board => board.frame.contentWindow!);
+	withClass(canvas.world, "gd-create-merge")[0].dispatch("click");
+	assert.equal(el("gd-merge-base").textContent, "Base: base");
+	assert.equal(el("gd-merge-source").value, "hero.html");
+	const revision = "a".repeat(64);
+	const pick = { type: "gd:pick", selector: "#section", excerpt: "Hero", revision };
+	canvas.message(base, pick);
+	canvas.message(hero, pick);
+	canvas.message(hero, pick);
+	el("gd-merge-source").value = "pricing.html";
+	el("gd-merge-source").dispatch("change");
+	canvas.message(pricing, { ...pick, excerpt: "Plans" });
+	assert.equal(el("gd-merge-review").textContent, "Review merge (2)");
+	assert.equal(el("gd-review-scope").disabled, true, "merge picking is separate from implementation scope");
+	el("gd-merge-review").dispatch("click");
+	assert.deepEqual(el("gd-merge-areas").children.filter(node => node.localName === "h3").map(node => node.textContent), ["hero", "pricing"]);
+	el("gd-merge-notes").value = "Use the corresponding slots.";
+	const answer = (frame: typeof hero, valid: boolean) => {
+		const check = frame.posted.findLast(message => message.type === "gd:validate-scope");
+		assert.ok(check);
+		canvas.message(frame, { type: "gd:scope-validation", id: check.id, valid });
+	};
+	el("gd-merge-form").dispatch("submit");
+	answer(hero, false);
+	await flush();
+	assert.equal(canvas.posts.length, 0);
+	assert.match(el("gd-merge-message").textContent, /hero.html.*reselect/);
+	el("gd-merge-form").dispatch("submit");
+	el("gd-merge-form").dispatch("submit");
+	answer(hero, true);
+	await flush();
+	answer(pricing, true);
+	await flush();
+	assert.equal(canvas.posts.length, 1);
+	assert.equal(canvas.posts[0].url, path);
+	const { id, ...payload } = canvas.posts[0].body as Record<string, unknown>;
+	assert.match(String(id), /^m-/);
+	assert.deepEqual(payload, { file: "base.html", brief: "Use the corresponding slots.", sources: [
+		{ file: "hero.html", revision, areas: [{ selector: "#section", excerpt: "Hero" }] },
+		{ file: "pricing.html", revision, areas: [{ selector: "#section", excerpt: "Plans" }] },
+	] });
+	assert.equal(el("gd-merge-dialog").hidden, true);
+	assert.equal(el("gd-merge-bar").hidden, true);
+	assert.equal(el("gd-review-scope").disabled, false);
 });
 
 test("startup repairs toast placement from a running server's cached legacy template", async () => {
@@ -1447,7 +1501,7 @@ test("Compare offers scale to fit when the pair is wider than the window", async
 	assert.equal(panes.style.transform, "none");
 });
 
-test("proposal controls expose selection and discard, with implementation only in the toolbar", async () => {
+test("proposal controls expose selection, merge and discard, with implementation only in the toolbar", async () => {
 	const canvas = await loadCanvas(300, { "/t/api/implement": { queued: true } });
 	const toast = canvas.document.getElementById("gd-toast");
 	assert.match(read("index.html"), /<div id="gd-toast" class="gd-toast" role="status" aria-live="polite" hidden><\/div>/, "the toast starts hidden");
@@ -1455,9 +1509,10 @@ test("proposal controls expose selection and discard, with implementation only i
 	assert.equal(withClass(canvas.world, "gd-implement-confirm").length, 0);
 	assert.equal(withClass(canvas.world, "gd-discard-start").length, 2);
 	for (const row of withClass(canvas.world, "gd-proposal-controls")) {
-		assert.equal(row.children.length, 2);
+		assert.equal(row.children.length, 3);
 		assert.equal(row.children[0].className, "gd-implement");
-		assert.equal(row.children[1].className, "gd-discard");
+		assert.equal(row.children[1].className, "gd-create-merge");
+		assert.equal(row.children[2].className, "gd-discard");
 	}
 	assert.match(read("canvas.css"), /\.gd-proposal-controls\s*\{[^}]*display:\s*flex;[^}]*align-items:\s*center/);
 	const choice = withClass(canvas.world, "gd-implementation-choice")[0].children[0];
