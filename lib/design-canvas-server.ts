@@ -862,14 +862,23 @@ export async function startDesignCanvasServer(options: DesignCanvasServerOptions
 		if (parent && reference && parent.slug !== slug && !result.some(design => design.slug === parent.slug)) {
 			result.unshift({ ...parent, artboards: [reference] });
 		}
+		// The validated chain is ordered from the selected design toward the root.
+		// Only the parent proposal borrows a capture; descendants keep their own.
+		const ancestors = [...seen].slice(1);
 		const designs = await Promise.all(result.map(async design => {
-			try {
-				const captures = await listCaptures(designRoot, design.slug);
-				return captures.length ? { ...design, captures } : design;
-			} catch {
-				warnings.push(`Unable to load references for ${design.slug}.`);
-				return design;
+			const sources = design.slug === ancestors[0] ? ancestors : [design.slug];
+			const panel = sources.length > 1 ? { ...design, captureSources: sources } : design;
+			for (const source of sources) {
+				try {
+					const captures = await listCaptures(designRoot, source);
+					if (captures.length) return source === design.slug
+						? { ...panel, captures }
+						: { ...panel, captures, captureSlug: source };
+				} catch {
+					warnings.push(`Unable to load references for ${source}.`);
+				}
 			}
+			return panel;
 		}));
 		return { designs, warnings };
 	}

@@ -616,6 +616,17 @@ test("child family includes only its exact parent reference and descendants", as
   const family = await (await fetch(`${api}/child/family`)).json() as { designs: Array<{ slug: string; artboards: Array<{ file: string }> }> };
   assert.deepEqual(family.designs.map(d => d.slug), ["initial", "child", "grandchild"]);
   assert.deepEqual(family.designs[0].artboards.map(b => b.file), ["2.html"]);
+  const addCapture = (slug: string) => post(url, `api/designs/${slug}/references`, {
+    action: "add", name: slug, data: Buffer.from("<!doctype html><p>Original</p>").toString("base64"),
+  });
+  assert.equal((await addCapture("initial")).status, 201);
+  const grandchild = async () => (await fetch(`${api}/grandchild/family`)).json();
+  const inherited = await grandchild();
+  assert.deepEqual(inherited.designs.map((d: { slug: string }) => d.slug), ["child", "grandchild"]);
+  assert.equal(inherited.designs[0].captureSlug, "initial");
+  assert.equal(inherited.designs[0].captures[0].name, "initial");
+  assert.equal((await addCapture("child")).status, 201);
+  assert.equal((await grandchild()).designs[0].captures[0].name, "child");
   const listed = await (await fetch(api)).json() as { designs: Array<{ slug: string; parent?: unknown }> };
   assert.deepEqual(listed.designs.find(d => d.slug === "child")!.parent, { slug: "initial", file: "2.html" });
   assert.equal(listed.designs.find(d => d.slug === "initial")!.parent, undefined);

@@ -710,6 +710,8 @@
 			state.captureSelection.set(board.slug, select.value);
 			reloadBoard(board);
 		});
+		controls.append(select);
+		if (state.family.some(design => design.reference && (design.captureSlug ?? design.slug) === board.slug)) return controls;
 		const remove = document.createElement("button");
 		remove.type = "button";
 		remove.className = "gd-delete-reference";
@@ -731,7 +733,7 @@
 			} catch (error) { showToast(error.message, true); }
 			finally { remove.disabled = select.disabled = false; }
 		});
-		controls.append(select, remove);
+		controls.append(remove);
 		return controls;
 	}
 
@@ -1230,8 +1232,8 @@
 		document.title = `${manifest.title} · OpenCode Design`;
 		history.replaceState(null, "", `${base}d/${encodeURIComponent(slug)}/`);
 		$("gd-add-reference").disabled = false;
-		state.references = state.family.filter(d => !d.reference && d.captures?.length).map(d =>
-			createBoard(d.slug, { title: "Current design", file: "", width: 1440, height: 900 }, false, d.captures));
+		state.references = state.family.filter(d => d.captures?.length).map(d =>
+			createBoard(d.captureSlug ?? d.slug, { title: "Current design", file: "", width: 1440, height: 900 }, false, d.captures));
 		if (state.family.every((d) => d.artboards.length === 0) && !state.systemBoard && !state.references.length) {
 			showEmpty("This design has no artboards yet.");
 			return;
@@ -1272,10 +1274,11 @@
 			const hue = Math.round((210 + index * 137.508) % 360);
 			const color = `hsl(${hue} 65% 68%)`;
 			const members = state.boards.filter(board => board.slug === design.slug);
+			const current = state.references.find(board => board.slug === (design.captureSlug ?? design.slug));
 			if (design.reference) {
 				const element = members[0].wrapper;
 				element.classList.add("gd-parent-reference");
-				return { design, members, element, body: null };
+				return { design, members, element, body: null, current };
 			}
 			const element = document.createElement("section");
 			element.style.setProperty("--gd-panel-color", color);
@@ -1300,7 +1303,6 @@
 					layoutFamily();
 				});
 			}
-			const current = state.references.find(board => board.slug === design.slug);
 			return { design, members, element, body, toggle, color, current };
 		});
 		els.world.replaceChildren(...(state.systemBoard ? [state.systemBoard.wrapper] : []),
@@ -1326,7 +1328,7 @@
 		for (const panel of panels) {
 			panel.element.hidden = true;
 			if (panel.current) panel.current.wrapper.hidden = true;
-			panel.closed = panel.design.slug !== state.viewSlug && state.collapsed.has(panel.design.slug);
+			panel.closed = !panel.design.reference && panel.design.slug !== state.viewSlug && state.collapsed.has(panel.design.slug);
 			if (panel.body) panel.body.hidden = panel.closed;
 			if (panel.toggle) {
 				panel.toggle.textContent = panel.closed ? "+" : "−";
@@ -1346,7 +1348,7 @@
 			Object.assign(panel.element.style, { position: "absolute", left: `${x}px`, top: `${y}px`, width: `${panel.width}px` });
 			if (current) {
 				current.wrapper.hidden = false;
-				const top = y + BORDER + panel.body.offsetTop;
+				const top = panel.body ? y + BORDER + panel.body.offsetTop : y;
 				Object.assign(current.wrapper.style, { position: "absolute", left: `${rowX}px`, top: `${top}px` });
 				bottom = Math.max(bottom, top + (current.wrapper.offsetHeight || current.viewHeight + 100));
 			}
@@ -1545,7 +1547,7 @@
 			}
 			if (typeof change.slug !== "string") return;
 			if (change.file === "references.json") {
-				if (state.viewSlug && (state.viewSlug === change.slug || state.family.some(d => d.slug === change.slug))) loadManifest(state.viewSlug, true);
+				if (state.viewSlug && (state.viewSlug === change.slug || state.family.some(d => d.slug === change.slug || d.captureSources?.includes(change.slug)))) loadManifest(state.viewSlug, true);
 				return;
 			}
 			if (change.file === "design.json") {

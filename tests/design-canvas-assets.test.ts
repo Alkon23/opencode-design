@@ -1334,6 +1334,46 @@ test("in focus mode the inspector leaves the wheel to the artboard and never pan
 	assert.deepEqual(inspector.posted, []);
 });
 
+test("child view shows the parent's read-only captures beside its proposal and keeps child captures separate", async () => {
+	const artboards = [{ file: "01.html", title: "Home", width: 1440, height: 900 }];
+	const parent = { slug: "home", title: "Home", artboards, captures: [{ id: "first", name: "Home" }, { id: "second", name: "Menu" }] };
+	const child = { slug: "alpha", title: "Variation", artboards, parent: { slug: "home", file: "01.html" } };
+	const canvas = await loadCanvas(300, {
+		"/t/api/designs/alpha": child,
+		"/t/api/designs/alpha/family": { designs: [parent, { ...child, captures: [{ id: "local", name: "Local" }] }] },
+	});
+	const [original, local] = withClass(canvas.world, "gd-current");
+	const [proposal] = withClass(canvas.world, "gd-parent-reference");
+	assert.equal(original.hidden, false);
+	assert.equal(original.style.top, proposal.style.top);
+	assert.ok(parseFloat(original.style.left) + parseFloat(original.style.width) < parseFloat(proposal.style.left));
+	const [frame] = withClass(original, "gd-artboard-frame");
+	assert.match(frame.src, /home\/references\/first$/);
+	assert.equal(withClass(original, "gd-delete-reference").length, 0);
+	const [select] = withClass(original, "gd-capture-controls")[0].children;
+	select.value = "second";
+	select.dispatch("change");
+	assert.match(frame.src, /home\/references\/second\?v=/);
+	assert.match(withClass(local, "gd-artboard-frame")[0].src, /alpha\/references\/local$/);
+	assert.equal(withClass(local, "gd-delete-reference").length, 1);
+});
+
+test("grandchild view loads inherited captures from the original owner beside the immediate parent", async () => {
+	const artboards = [{ file: "01.html", title: "Home", width: 1440, height: 900 }];
+	const parent = { slug: "variation", title: "Variation", artboards, parent: { slug: "home", file: "01.html" },
+		captureSlug: "home", captureSources: ["variation", "home"], captures: [{ id: "original", name: "Original" }] };
+	const child = { slug: "alpha", title: "Detail", artboards, parent: { slug: "variation", file: "01.html" } };
+	const canvas = await loadCanvas(300, {
+		"/t/api/designs/alpha": child,
+		"/t/api/designs/alpha/family": { designs: [parent, child] },
+	});
+	const [original] = withClass(canvas.world, "gd-current");
+	assert.equal(original.hidden, false);
+	assert.match(withClass(original, "gd-artboard-frame")[0].src, /home\/references\/original$/);
+	assert.equal(withClass(original, "gd-delete-reference").length, 0);
+	assert.equal(canvas.frames().length, 3);
+});
+
 test("the selected design keeps its family's named captures outside proposal controls", async () => {
 	const alpha = { slug: "alpha", title: "Home", artboards: [{ file: "01.html", title: "Home", width: 1440, height: 900 }] };
 	const captures = [{ id: "first", name: "Home" }, { id: "second", name: "Menu" }];
