@@ -155,6 +155,8 @@ async function loadCanvas(firstHeight = 300, extraReplies: Record<string, unknow
 	const document = new FakeDocument();
 	document.getElementById("gd-config").textContent = JSON.stringify({ base: "/t/", slug: "alpha" });
 	document.getElementById("gd-merge-dialog").hidden = true;
+	document.getElementById("gd-designs").hidden = true;
+	document.getElementById("gd-delete-dialog").hidden = true;
 	const viewport = document.getElementById("gd-viewport");
 	const world = document.getElementById("gd-world");
 	viewport.append(world);
@@ -863,7 +865,7 @@ test("related page proposals render together with parent edges and resize togeth
 	const childBoard = canvas.world.children[1];
 	const shield = withClass(childBoard, "gd-shield")[0];
 	click(shield, 10, 10);
-	assert.equal(canvas.document.getElementById("gd-design").value, "alpha", "entering a child changes feedback scope without rerooting the canvas");
+	assert.equal(withClass(canvas.document.getElementById("gd-design-tree"), "gd-design-link")[0].getAttribute("aria-current"), "page", "entering a child keeps the selected root");
 	assert.match(canvas.fetched.at(-1)!, /pricing/);
 	const parentFrame = canvas.frames()[0];
 	parentFrame.dispatch("load");
@@ -945,12 +947,21 @@ test("child selection shows system, exact reference and selected subtree only", 
 		"/t/api/designs/alpha": alpha, "/t/api/designs/alpha/family": family,
 		"/t/api/designs/child": child, "/t/api/designs/child/family": family,
 	});
-	const selector = canvas.document.getElementById("gd-design");
-	const options = findAll(selector, e => e.localName === "option");
-	assert.match(options.find(o => o.value === "alpha")!.textContent, /Initial/);
-	assert.match(options.find(o => o.value === "child")!.textContent, /Child.*alpha.*2.html/);
-	selector.value = "child"; selector.dispatch("change");
+	assert.doesNotMatch(read("index.html"), /id="gd-design"/);
+	canvas.document.getElementById("gd-designs-toggle").dispatch("click");
+	assert.equal(canvas.document.getElementById("gd-panel").hidden, true);
+	assert.equal(canvas.document.getElementById("gd-designs").hidden, false);
+	const tree = canvas.document.getElementById("gd-design-tree");
+	assert.equal(tree.children.length, 1);
+	const toggle = withClass(tree, "gd-design-expand")[0];
+	toggle.dispatch("click");
+	assert.equal(toggle.getAttribute("aria-expanded"), "false");
+	toggle.dispatch("click");
+	const childLink = () => withClass(tree, "gd-design-link").find(link => link.parentElement?.dataset.slug === "child")!;
+	assert.match(childLink().title, /alpha\/2.html/);
+	childLink().dispatch("click");
 	for (let i = 0; i < 10; i++) await flush();
+	assert.equal(childLink().getAttribute("aria-current"), "page");
 	const sources = canvas.frames().map(f => f.src.replace(/\?v=.*$/, ""));
 	assert.ok(sources.some(s => s.endsWith("system.html")));
 	assert.equal(sources.filter(s => s.includes("files/alpha/")).length, 1);
@@ -959,6 +970,34 @@ test("child selection shows system, exact reference and selected subtree only", 
 	assert.equal(withClass(canvas.world, "gd-page-panel").length, 2);
 	assert.equal(withClass(canvas.world, "gd-parent-reference").length, 1);
 	assert.equal(withClass(canvas.world, "gd-panel-toggle").length, 1, "only descendant panel can collapse");
+});
+
+test("branch confirmation lists descendants, supports cancellation and returns to a surviving parent", async () => {
+	const beta = { slug: "beta", title: "Beta", valid: true, mtime: 1 };
+	const alpha = { ...beta, slug: "alpha", title: "Alpha", parent: { slug: "beta", file: "01-only.html" } };
+	const child = { ...alpha, slug: "child", title: "Child", parent: { slug: "alpha", file: "01-a.html" } };
+	const canvas = await loadCanvas(300, {
+		"/t/api/designs": { designs: [child, alpha, beta] },
+		"/t/api/designs/alpha/delete": { deleted: ["alpha", "child"] },
+	});
+	const el = (id: string) => canvas.document.getElementById(id);
+	const remove = withClass(el("gd-design-tree"), "gd-delete-reference")[1];
+	remove.dispatch("click");
+	assert.deepEqual(el("gd-delete-list").children.map(li => li.textContent), ["Alpha — .design/alpha/", "Child — .design/child/"]);
+	el("gd-delete-cancel").dispatch("click");
+	assert.equal(canvas.posts.length, 0);
+	remove.dispatch("click");
+	canvas.replies["/t/api/designs"] = { designs: [beta] };
+	el("gd-delete-confirm").dispatch("click");
+	await flush();
+	assert.deepEqual(canvas.posts, [{ url: "/t/api/designs/alpha/delete", body: { expected: [{ slug: "alpha", mtime: 1 }, { slug: "child", mtime: 1 }] } }]);
+	assert.equal(canvas.urls.at(-1), "/t/d/beta/");
+	assert.equal(withClass(el("gd-design-tree"), "gd-design-link").length, 1);
+	canvas.replies["/t/api/designs"] = { designs: [] };
+	await canvas.serverEvent("deleted", { deleted: ["beta"] });
+	assert.equal(canvas.urls.at(-1), "/t/");
+	assert.equal(canvas.frames().length, 0);
+	assert.equal(el("gd-no-designs").hidden, false);
 });
 
 test("cyclic references keep the selected proposals visible", async () => {
@@ -1182,7 +1221,9 @@ test("a show event for the same design re-fetches its manifest and reloads its a
 });
 
 test("a show event for another design leaves focus, loads that design and replaces the URL", async () => {
-	const canvas = await loadCanvas();
+	const canvas = await loadCanvas(300, { "/t/api/designs": { designs: [
+		{ slug: "alpha", title: "Alpha", valid: true }, { slug: "beta", title: "Beta", valid: true },
+	] } });
 	const [first] = canvas.boards;
 	click(first.shield!, 200, 200);
 	assert.match(canvas.navMode.textContent, /^Using:/);
@@ -1191,7 +1232,7 @@ test("a show event for another design leaves focus, loads that design and replac
 	assert.ok(canvas.fetched.includes("/t/api/designs/beta/comments"), "and its comments");
 	assert.equal(canvas.urls.at(-1), "/t/d/beta/");
 	assert.equal(canvas.document.getElementById("gd-title").textContent, "Beta");
-	assert.equal(canvas.document.getElementById("gd-design").value, "beta", "the design selector follows");
+	assert.equal(withClass(canvas.document.getElementById("gd-design-tree"), "gd-design-link")[1].getAttribute("aria-current"), "page");
 	assert.equal(canvas.navMode.textContent, "Navigating", "focus mode ends when the design changes");
 	assert.deepEqual(canvas.frames().map((frame) => frame.title), ["Only artboard"]);
 

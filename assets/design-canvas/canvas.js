@@ -53,8 +53,9 @@
 	}
 	const els = {
 		title: $("gd-title"),
-		design: $("gd-design"),
-		designField: $("gd-design-field"),
+		designs: $("gd-designs"),
+		designsToggle: $("gd-designs-toggle"),
+		tree: $("gd-design-tree"),
 		zoomOut: $("gd-zoom-out"),
 		zoomIn: $("gd-zoom-in"),
 		zoomLevel: $("gd-zoom-level"),
@@ -133,7 +134,8 @@
 		comments: [],
 		filter: "open",
 		activeId: null,
-		designCount: 0,
+		designs: [],
+		treeCollapsed: new Set(),
 		// The focused board, and the view to restore when focus mode ends.
 		focus: null,
 		savedView: null,
@@ -312,7 +314,7 @@
 	// click on that artboard: a routed pick in comment mode, else focus mode.
 	let drag = null;
 	els.viewport.addEventListener("pointerdown", (event) => {
-		if (state.focus || event.button !== 0 || event.target.closest("button") || event.target.closest("select") || event.target.closest(".gd-implementation-choice")) return;
+		if (state.focus || event.button !== 0 || event.target.closest("button") || event.target.closest("select") || event.target.closest(".gd-implementation-choice") || event.target.closest(".gd-artboard-reference")) return;
 		const shield = event.target.closest(".gd-shield");
 		if (!shield && event.target !== els.viewport && event.target !== els.world && !event.target.closest(".gd-artboard-label") && !event.target.closest(".gd-page-panel")) return;
 		// Pointer capture routes movement, but does not cancel native text selection.
@@ -477,7 +479,7 @@
 			if (mergeDraft) sendMode(board);
 		}
 		for (const control of [els.zoomOut, els.zoomIn, els.fit]) control.disabled = Boolean(focused);
-		els.design.disabled = Boolean(focused) || state.designCount === 0;
+		els.designsToggle.disabled = Boolean(focused || state.compare);
 		els.generalComment.disabled = !state.slug || !state.manifest || state.manifest.slug !== state.slug || !state.boards.length || Boolean(state.compare);
 		els.systemComment.disabled = !state.systemBoard || Boolean(state.compare);
 		els.back.hidden = !focused;
@@ -502,7 +504,7 @@
 		if (!state.focus) {
 			state.savedView = { zoom: state.zoom, x: state.x, y: state.y };
 			// Hiding the panel gives the focused artboard more room.
-			state.savedPanel = !els.panel.hidden;
+			state.savedPanel = !els.designs.hidden ? "designs" : !els.panel.hidden ? "comments" : "closed";
 			setPanel(false);
 		}
 		closePopover();
@@ -517,7 +519,7 @@
 		if (!state.focus) return;
 		closePopover();
 		state.focus = null;
-		if (state.savedPanel !== null) setPanel(state.savedPanel);
+		if (state.savedPanel !== null) setPanel(state.savedPanel !== "closed", state.savedPanel === "designs");
 		state.savedPanel = null;
 		if (state.savedView) Object.assign(state, state.savedView);
 		state.savedView = null;
@@ -543,33 +545,165 @@
 		els.empty.hidden = false;
 	}
 
-	function renderDesignOptions(designs) {
-		const options = designs.map((design) => {
-			const option = document.createElement("option");
-			option.value = design.slug;
-			option.textContent = !design.valid ? `${design.slug} (invalid design.json)` : design.parent
-				? `Child: ${design.title} — from ${design.parent.slug} / ${design.parent.file}`
-				: `Initial: ${design.title}`;
-			return option;
-		});
-		if ("HTMLSelectedContentElement" in window) {
-			const button = document.createElement("button");
-			button.type = "button";
-			button.append(document.createElement("selectedcontent"));
-			options.unshift(button);
+	function navigateDesign(slug) {
+		if (slug !== state.viewSlug) els.feedbackScope.value = slug ? "proposal" : "system";
+		showDesign(slug).catch(error => showToast(error.message, true));
+	}
+	$("gd-system-link").addEventListener("click", () => navigateDesign(null));
+
+	function renderDesignTree() {
+		const system = $("gd-system-link");
+		system.hidden = !state.systemBoard;
+		system.setAttribute("aria-current", state.viewSlug === null ? "page" : "false");
+		$("gd-no-designs").hidden = state.designs.length > 0;
+		const bySlug = new Map(state.designs.map(d => [d.slug, d]));
+		const children = new Map();
+		for (const design of state.designs) {
+			const parent = design.parent?.slug;
+			if (!children.has(parent)) children.set(parent, []);
+			children.get(parent).push(design);
 		}
-		els.design.replaceChildren(...options);
-		state.designCount = designs.length;
-		els.design.disabled = designs.length === 0 || Boolean(state.focus);
-		els.designField.hidden = designs.length === 0;
-		els.design.value = state.viewSlug ?? "";
+		const ancestors = new Set();
+		let parent = bySlug.get(state.viewSlug)?.parent?.slug;
+		while (parent && !ancestors.has(parent)) {
+			ancestors.add(parent);
+			state.treeCollapsed.delete(parent);
+			parent = bySlug.get(parent)?.parent?.slug;
+		}
+		const seen = new Set();
+		const focused = document.activeElement?.closest?.(".gd-design-row");
+		els.tree.replaceChildren();
+		function append(design, list) {
+			const { slug, title } = design;
+			if (seen.has(slug)) return;
+			seen.add(slug);
+			const item = document.createElement("li");
+			const row = document.createElement("div");
+			row.className = "gd-design-row";
+			row.dataset.slug = slug;
+			list.append(item);
+			item.append(row);
+			const nested = document.createElement("ul");
+			for (const child of children.get(slug) ?? []) append(child, nested);
+			if (nested.children.length) {
+				const toggle = document.createElement("button");
+				toggle.className = "gd-design-expand";
+				const update = () => {
+					nested.hidden = state.treeCollapsed.has(slug);
+					toggle.textContent = nested.hidden ? "›" : "⌄";
+					toggle.setAttribute("aria-expanded", String(!nested.hidden));
+					toggle.setAttribute("aria-label", `${nested.hidden ? "Expand" : "Collapse"} ${title}`);
+				};
+				toggle.addEventListener("click", () => {
+					if (nested.hidden) state.treeCollapsed.delete(slug);
+					else state.treeCollapsed.add(slug);
+					update();
+				});
+				update();
+				row.append(toggle);
+				item.append(nested);
+			} else row.append(document.createElement("span"));
+			const link = document.createElement("button");
+			link.className = "gd-design-link";
+			link.textContent = design.valid ? title : `${slug} (invalid design.json)`;
+			link.title = design.parent ? `${slug} — from ${design.parent.slug}/${design.parent.file}` : slug;
+			if (slug === state.viewSlug) link.setAttribute("aria-current", "page");
+			link.addEventListener("click", () => navigateDesign(slug));
+			const remove = document.createElement("button");
+			remove.className = "gd-delete-reference";
+			remove.title = `Delete ${title}`;
+			remove.setAttribute("aria-label", remove.title);
+			remove.disabled = !design.valid;
+			remove.addEventListener("click", () => confirmBranch(design, children));
+			row.append(link, remove);
+			if (focused?.dataset.slug === slug) link.focus();
+		}
+		for (const d of state.designs) if (!bySlug.has(d.parent?.slug)) append(d, els.tree);
+		// Still expose disconnected cycles for inspection, once per design.
+		for (const d of state.designs) append(d, els.tree);
+	}
+
+	const deleteDialog = $("gd-delete-dialog");
+	const deleteConfirm = $("gd-delete-confirm");
+	const deleteCancel = $("gd-delete-cancel");
+	let deletion = null;
+	function confirmBranch(design, children) {
+		if (deletion) return;
+		closePopover();
+		const branch = new Set([design]);
+		for (const entry of branch) for (const child of children.get(entry.slug) ?? []) branch.add(child);
+		deletion = { slug: design.slug, expected: Array.from(branch, ({ slug, mtime }) => ({ slug, mtime })) };
+		$("gd-delete-list").replaceChildren(...Array.from(branch, entry => {
+			const li = document.createElement("li");
+			li.textContent = `${entry.title} — .design/${entry.slug}/`;
+			return li;
+		}));
+		const label = branch.size === 1 ? "Delete design" : `Delete ${branch.size} designs`;
+		$("gd-delete-title").textContent = `${label}?`;
+		deleteConfirm.textContent = label;
+		deleteConfirm.disabled = false;
+		$("gd-delete-message").textContent = "";
+		deleteDialog.hidden = false;
+		deleteDialog.showModal();
+		deleteCancel.focus();
+	}
+	function closeDeletion() {
+		if (deleteCancel.disabled) return;
+		deletion = null;
+		deleteDialog.close();
+		deleteDialog.hidden = true;
+	}
+	deleteCancel.addEventListener("click", closeDeletion);
+	deleteDialog.addEventListener("cancel", event => { event.preventDefault(); closeDeletion(); });
+	deleteConfirm.addEventListener("click", async () => {
+		if (!deletion || deleteConfirm.disabled) return;
+		const { slug, expected } = deletion;
+		deleteConfirm.disabled = deleteCancel.disabled = true;
+		try {
+			const result = await postJson(`api/designs/${encodeURIComponent(slug)}/delete`, { expected });
+			if (!result.ok) throw new Error(result.body.reason || result.body.error || "Could not delete designs.");
+			deleteCancel.disabled = false;
+			closeDeletion();
+			els.designsToggle.focus();
+			await applyDeletion(result.body.deleted);
+			if (result.body.warning) showToast(result.body.warning, true);
+			else showToast(expected.length === 1 ? "Design deleted." : `${expected.length} designs deleted.`, false);
+		} catch (error) {
+			if (!deletion) return showToast(error.message, true);
+			$("gd-delete-message").textContent = error.message;
+			refreshDesigns(false).catch(() => {});
+		} finally { deleteCancel.disabled = false; }
+	});
+
+	async function applyDeletion(deleted) {
+		const removed = new Set(deleted);
+		if (!removed.has(state.viewSlug) && !state.designs.some(d => removed.has(d.slug))) return;
+		const parent = state.designs.find(d => d.slug === deleted[0])?.parent?.slug;
+		state.designs = state.designs.filter(d => !removed.has(d.slug));
+		for (const slug of removed) {
+			state.implementationSelection.delete(slug);
+			state.captureSelection.delete(slug);
+			state.treeCollapsed.delete(slug);
+			state.collapsed.delete(slug);
+		}
+		if (removed.has(scopeDraft?.slug)) { scopeDraft = null; $("gd-scope-changes").value = ""; renderScope(); }
+		renderImplementationSelection();
+		if (removed.has(state.focus?.slug)) exitFocus();
+		if (removed.has(state.viewSlug)) {
+			const fallback = state.designs.find(d => d.valid && d.slug === parent) ?? state.designs.find(d => d.valid);
+			await showDesign(fallback?.slug ?? null);
+		} else {
+			renderDesignTree();
+			if (state.viewSlug && state.family.some(d => removed.has(d.slug))) await loadManifest(state.viewSlug, true);
+		}
 	}
 
 	/** pickLatest: with no design selected, select the most recent one (not for the system-only view). */
 	async function refreshDesigns(pickLatest = true) {
 		const { designs } = await getJson("api/designs");
 		if (pickLatest && !state.slug && designs.length > 0) state.viewSlug = state.slug = designs[0].slug;
-		renderDesignOptions(designs);
+		state.designs = designs;
+		renderDesignTree();
 		return designs;
 	}
 
@@ -628,6 +762,23 @@
 			note.textContent = "Preview-only feedback";
 			label.append(note);
 		}
+		const referenceRow = document.createElement("div");
+		referenceRow.className = "gd-artboard-reference";
+		const reference = document.createElement("code");
+		if (!captures) reference.textContent = system ? `.design/${artboard.file}` : `${slug}/${artboard.file}`;
+		const copy = document.createElement("button");
+		copy.type = "button";
+		copy.textContent = "Copy reference";
+		copy.setAttribute("aria-label", `Copy reference for ${artboard.title}`);
+		copy.addEventListener("click", async () => {
+			try {
+				await navigator.clipboard.writeText(reference.textContent);
+				showToast("Artboard reference copied");
+			} catch {
+				showToast("Could not copy the reference. Select the text to copy it manually.", true);
+			}
+		});
+		referenceRow.append(reference, copy);
 		const frame = document.createElement("iframe");
 		frame.className = "gd-artboard-frame";
 		if (captures) frame.setAttribute("sandbox", "");
@@ -649,7 +800,7 @@
 		const pins = document.createElement("div");
 		pins.className = "gd-pins";
 		// rects: null until the artboard reports where each commented element is.
-		const board = { slug, artboard, frame, wrapper, shield, pins, handoff, mergeControl, rects: null, system, viewHeight: 0 };
+		const board = { slug, artboard, frame, wrapper, shield, pins, handoff, mergeControl, reference, rects: null, system, viewHeight: 0 };
 		if (captures) {
 			board.captures = captures;
 			wrapper.classList.add("gd-current");
@@ -687,7 +838,7 @@
 		});
 		frame.src = boardUrl(board);
 		box.append(frame, shield, pins);
-		wrapper.append(label, box);
+		wrapper.append(label, referenceRow, box);
 		return board;
 	}
 
@@ -703,10 +854,14 @@
 			option.textContent = item.name;
 			select.append(option);
 		}
-		board.capture = board.captures.find(item => item.id === state.captureSelection.get(board.slug)) ?? board.captures[0];
+		function selectCapture(capture) {
+			board.capture = capture;
+			board.reference.textContent = `.design/${board.slug}/references/${capture.id}.bin`;
+		}
+		selectCapture(board.captures.find(item => item.id === state.captureSelection.get(board.slug)) ?? board.captures[0]);
 		select.value = board.capture.id;
 		select.addEventListener("change", () => {
-			board.capture = board.captures.find(item => item.id === select.value);
+			selectCapture(board.captures.find(item => item.id === select.value));
 			state.captureSelection.set(board.slug, select.value);
 			reloadBoard(board);
 		});
@@ -1125,7 +1280,8 @@
 		els.compare.hidden = false;
 		els.viewport.inert = true;
 		els.panel.inert = true;
-		for (const control of [els.zoomOut, els.zoomIn, els.fit, els.design, els.generalComment, els.systemComment]) control.disabled = true;
+		els.designs.inert = true;
+		for (const control of [els.zoomOut, els.zoomIn, els.fit, els.designsToggle, els.generalComment, els.systemComment]) control.disabled = true;
 		layoutCompare();
 		els.compareBack.focus();
 	}
@@ -1140,6 +1296,7 @@
 		els.compare.hidden = true;
 		els.viewport.inert = false;
 		els.panel.inert = false;
+		els.designs.inert = false;
 		applyFocusState();
 		if (!restoreFocus) return;
 		const board = state.boards.find((candidate) => candidate.slug === compare.board.slug && candidate.artboard.file === compare.board.artboard.file);
@@ -1159,7 +1316,7 @@
 		loadComments();
 		state.manifest = null;
 		state.boards = [];
-		els.title.textContent = "OpenCode Design";
+		els.title.textContent = state.systemBoard ? "Design System" : "OpenCode Design";
 		if (!state.systemBoard) {
 			showEmpty("No designs yet. Run /design with a brief to create one.");
 			return;
@@ -1206,6 +1363,7 @@
 		try {
 			manifest = await getJson(`api/designs/${encodeURIComponent(slug)}`);
 		} catch (error) {
+			if (slug !== state.viewSlug) return;
 			showEmpty(`Design "${slug}" cannot be shown: ${error.message}`);
 			setStatus(`design.json for ${slug} is invalid`, true);
 			return;
@@ -1420,6 +1578,7 @@
 		state.system = exists ? info : null;
 		if (exists === Boolean(state.systemBoard)) return false;
 		state.systemBoard = exists ? createBoard(null, { file: String(info.file), ...SYSTEM_LABEL, width: info.width, height: info.height }, true) : null;
+		renderDesignTree();
 		return true;
 	}
 
@@ -1440,14 +1599,6 @@
 			placeBoards();
 		}
 	}
-
-	els.design.addEventListener("change", () => {
-		closePopover();
-		exitCompare(false);
-		state.slug = els.design.value;
-		state.viewSlug = state.slug;
-		loadManifest(state.slug, false);
-	});
 
 	/**
 	 * The server's show event (S14): `open` while this page is connected switches it to
@@ -1535,6 +1686,10 @@
 			if (request.slug !== null && !(typeof request.slug === "string" && /^[a-z0-9][a-z0-9-]*$/.test(request.slug))) return;
 			showDesign(request.slug).catch(() => {});
 		});
+		source.addEventListener("deleted", event => {
+			const { deleted } = JSON.parse(event.data);
+			applyDeletion(deleted).catch(error => showToast(error.message, true));
+		});
 		source.addEventListener("change", (event) => {
 			let change;
 			try { change = JSON.parse(event.data); } catch { return; }
@@ -1551,7 +1706,7 @@
 				return;
 			}
 			if (change.file === "design.json") {
-				refreshDesigns().then(() => {
+				refreshDesigns(!state.systemBoard).then(() => {
 					if (state.viewSlug) return loadManifest(state.viewSlug, true);
 					return undefined;
 				}).catch(() => {});
@@ -1607,7 +1762,7 @@
 	function closePageDialog() {
 		if (pageDialog.hidden) return;
 		pageDialog.hidden = true;
-		els.viewport.inert = Boolean(state.compare); els.panel.inert = Boolean(state.compare); $("gd-toolbar").inert = false;
+		els.viewport.inert = els.panel.inert = els.designs.inert = Boolean(state.compare); $("gd-toolbar").inert = false;
 		pageDraft?.trigger?.focus();
 		pageDraft = null;
 	}
@@ -1624,7 +1779,7 @@
 		$("gd-page-brief").value = ""; $("gd-page-count").value = "3";
 		$("gd-page-brief").disabled = false; $("gd-page-count").disabled = false;
 		$("gd-page-message").textContent = ""; $("gd-page-send").disabled = false;
-		els.viewport.inert = true; els.panel.inert = true; $("gd-toolbar").inert = true;
+		els.viewport.inert = els.panel.inert = els.designs.inert = true; $("gd-toolbar").inert = true;
 		pageDialog.hidden = false; $("gd-page-brief").focus();
 	}
 	$("gd-page-cancel").addEventListener("click", closePageDialog);
@@ -2016,11 +2171,14 @@
 
 	els.filterOpen.addEventListener("click", () => { state.filter = "open"; renderList(); });
 	els.filterResolved.addEventListener("click", () => { state.filter = "resolved"; renderList(); });
-	function setPanel(show) {
-		els.panel.hidden = !show;
-		els.panelToggle.setAttribute("aria-pressed", String(show));
+	function setPanel(show, designs = false) {
+		els.panel.hidden = !show || designs;
+		els.designs.hidden = !show || !designs;
+		els.panelToggle.setAttribute("aria-pressed", String(!els.panel.hidden));
+		els.designsToggle.setAttribute("aria-pressed", String(!els.designs.hidden));
 	}
 
+	els.designsToggle.addEventListener("click", () => setPanel(els.designs.hidden, true));
 	els.panelToggle.addEventListener("click", () => setPanel(els.panel.hidden));
 	els.pinsToggle.addEventListener("click", () => {
 		state.showPins = !state.showPins;

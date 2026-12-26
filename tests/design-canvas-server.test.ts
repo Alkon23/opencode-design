@@ -94,6 +94,67 @@ async function start(t: TestContext, extra: Pick<DesignCanvasServerOptions, "ini
 	return { server, root, comments, batches, implements: implements_, port: server.port, base: `/${TOKEN}/` };
 }
 
+test("branch deletion checks the confirmed subtree and prunes only its files and page history", async t => {
+	const { port, base, root } = await start(t);
+	const create = (slug: string, parent: string) => {
+		mkdirSync(join(root, slug, ".screenshots"), { recursive: true });
+		writeFileSync(join(root, slug, ".screenshots", "shot.png"), "image");
+		writeFileSync(join(root, slug, "01-a.html"), "code");
+		writeFileSync(join(root, slug, "design.json"), JSON.stringify({
+			...JSON.parse(manifest(slug, ["01-a.html"])), parent: { slug: parent, file: "01-a.html" },
+		}));
+	};
+	create("page-one", "beta");
+	create("page-two", "beta");
+	writeFileSync(join(root, "system.html"), "shared");
+	const requests = ["one", "two"].map(id => ({
+		id, slug: `page-${id}`, parent: { slug: "beta", file: "01-a.html" }, count: 3, brief: id, sent: true,
+	}));
+	const history = join(root, "page-requests.json");
+	writeFileSync(history, JSON.stringify({ version: 1, requests }));
+	const snapshot = async (...slugs: string[]) => JSON.parse((await rawRequest(port, `${base}api/designs`)).body).designs
+		.filter((d: { slug: string }) => slugs.includes(d.slug));
+	const remove = (slug: string, expected: unknown, Origin = `http://127.0.0.1:${port}`) =>
+		rawRequest(port, `${base}api/designs/${slug}/delete`, {
+			method: "POST", headers: { Origin, "Content-Type": "application/json" }, body: JSON.stringify({ expected }),
+		});
+	const stale = await snapshot("page-one");
+	create("nested", "page-one");
+	assert.equal((await remove("page-one", stale)).status, 409);
+	assert.equal((await remove("page-one", await snapshot("page-one", "page-two"))).status, 409);
+	assert.equal((await remove("page-one", stale, "null")).status, 403);
+	assert.equal((await remove("broken", await snapshot("broken"))).status, 409);
+	assert.equal((await remove("page-one", await snapshot("page-one", "nested"))).status, 200);
+	for (const slug of ["page-one", "nested"]) assert.equal(existsSync(join(root, slug)), false);
+	assert.deepEqual(JSON.parse(readFileSync(history, "utf8")).requests, [requests[1]]);
+	assert.ok(existsSync(join(root, "page-two", ".screenshots", "shot.png")));
+	assert.equal((await remove("beta", await snapshot("beta", "page-two"))).status, 200);
+	for (const slug of ["beta", "page-two"]) assert.equal(existsSync(join(root, slug)), false);
+	assert.ok(existsSync(join(root, "alpha", "styles.css")));
+	assert.equal(readFileSync(join(root, "system.html"), "utf8"), "shared");
+});
+
+test("branch deletion refuses redirected designs and cyclic ancestry", async t => {
+	const { port, base, root } = await start(t);
+	trySymlink(join(root, "beta"), join(root, "alias"));
+	for (const [slug, parent] of [["one", "two"], ["two", "one"]]) {
+		mkdirSync(join(root, slug));
+		writeFileSync(join(root, slug, "design.json"), JSON.stringify({
+			...JSON.parse(manifest(slug, ["01-a.html"])), parent: { slug: parent, file: "01-a.html" },
+		}));
+	}
+	const { designs } = JSON.parse((await rawRequest(port, `${base}api/designs`)).body);
+	for (const slug of ["one", "alias"]) {
+		if (!existsSync(join(root, slug))) continue;
+		const expected = designs.filter((d: { slug: string }) => slug === "alias" ? d.slug === slug : ["one", "two"].includes(d.slug));
+		const result = await rawRequest(port, `${base}api/designs/${slug}/delete`, {
+			method: "POST", headers: { Origin: `http://127.0.0.1:${port}`, "Content-Type": "application/json" }, body: JSON.stringify({ expected }),
+		});
+		assert.equal(result.status, 409);
+	}
+	for (const slug of ["one", "two", "beta"]) assert.ok(existsSync(join(root, slug, "design.json")));
+});
+
 test("system sync validates request identity and keeps token, Host, Origin and method protections", async t => {
 	const delivered: string[] = [];
 	const { port, base } = await start(t, { onSync: async id => { delivered.push(id); } });

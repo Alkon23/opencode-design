@@ -1,12 +1,12 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { createDesignScopeStore, designScopeRevision, validateDesignScope, type DesignScopeRequest } from "./design-scopes.ts";
 import { watch, type FSWatcher } from "node:fs";
-import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { open, readFile, realpath, stat, lstat, rename, unlink, mkdir } from "node:fs/promises";
+import { lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, statSync } from "node:fs";
+import { open, readFile, realpath, stat, lstat, rename, unlink, mkdir, rm } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { dirname, extname, isAbsolute, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { PAGE_REQUEST_ID, PageRequestConflict, sendDesignPage, validateMergeSources, type DesignPageRequest } from "./design-pages.ts";
+import { PAGE_REQUEST_ID, PageRequestConflict, sendDesignPage, validateMergeSources, withPageHistory, type DesignPageRequest } from "./design-pages.ts";
 import { locateDesignFile, readDesignFile, replaceDesignFile } from "./design-comments.ts";
 import { captureDocument, captureName, changeCapture, listCaptures, type CaptureRequest } from "./design-references.ts";
 import { MAX_IMPORT_BYTES } from "./design-import.ts";
@@ -449,6 +449,61 @@ export function listDesignEntries(designRoot: string): DesignListing[] {
 	return designs.sort((a, b) => b.mtime - a.mtime || a.slug.localeCompare(b.slug));
 }
 
+/** Only move directories derived from the current listing. The client supplies a
+ * confirmation snapshot, never paths or an authoritative list of targets. */
+async function deleteBranch(designRoot: string, slug: string, expected: unknown) {
+	if (!Array.isArray(expected) || !expected.length) throw new HttpError(400, "missing-confirmation");
+	if (!(await lstat(designRoot)).isDirectory()) throw new HttpError(409, "linked-design-root");
+	const root = await realpath(designRoot);
+	return withPageHistory(root, async (requests, save) => {
+		const entries = listDesignEntries(root);
+		const first = entries.find(entry => entry.slug === slug);
+		if (!first) throw new HttpError(404, "design-not-found");
+		const branch = [first];
+		const removed = new Set([slug]);
+		for (const entry of branch) {
+			const path = join(root, entry.slug);
+			if (!entry.valid || !lstatSync(path).isDirectory() || !lstatSync(join(path, "design.json")).isFile()) {
+				throw new HttpError(409, "invalid-or-linked-design");
+			}
+			for (const child of entries) {
+				if (child.parent?.slug !== entry.slug) continue;
+				if (removed.has(child.slug)) throw new HttpError(409, "cyclic-design-tree");
+				removed.add(child.slug);
+				branch.push(child);
+			}
+		}
+		const confirmed = new Map(expected.map(item => [item?.slug, item?.mtime]));
+		if (expected.length !== branch.length || branch.some(entry => confirmed.get(entry.slug) !== entry.mtime)) {
+			throw new HttpError(409, "branch-changed", { error: "branch-changed", reason: "Designs changed. Review the updated branch before deleting." });
+		}
+
+		// Stage the whole branch under a private, unlisted name before committing history.
+		const staging = mkdtempSync(join(root, ".delete-"));
+		const moved: string[] = [];
+		try {
+			for (const name of removed) {
+				renameSync(join(root, name), join(staging, name));
+				moved.push(name);
+			}
+			const keep = requests.filter(r => !removed.has(r.slug) && !removed.has(r.parent.slug));
+			if (keep.length !== requests.length) {
+				requests.splice(0, requests.length, ...keep);
+				await save();
+			}
+		} catch (error) {
+			for (const name of moved.reverse()) renameSync(join(staging, name), join(root, name));
+			await rm(staging, { recursive: true });
+			throw error;
+		}
+		// After history commits, a partial filesystem cleanup cannot be rolled back.
+		// Refresh clients even then, and identify any leftover files for recovery.
+		const warning = await rm(staging, { recursive: true, maxRetries: 3 })
+			.then(() => undefined, () => `Some files could not be removed. Check .design/${staging.slice(root.length + 1)}/.`);
+		return { deleted: moved, warning };
+	});
+}
+
 /** Real path of `<designRoot>/system.html` when it is a file inside the real design root, else undefined. */
 export function resolveSystemBoard(designRoot: string): string | undefined {
 	try {
@@ -815,7 +870,8 @@ export async function startDesignCanvasServer(options: DesignCanvasServerOptions
 						});
 					}
 				})
-				: await sendDesignPage(designRoot, { ...request, brief: brief || "Explore alternative layouts and styles for this same page.", ...(variations ? { mode: "variations" as const } : {}) }, options.onPage);
+				: await sendDesignPage(designRoot, { ...request, brief: brief || "Explore alternative layouts and styles for this same page.", ...(variations ? { mode: "variations" as const } : {}) }, options.onPage,
+					async () => { await validateBase(); });
 			reply(res, 202, { ok: true, id: page.id, slug: page.slug });
 		} catch (error) {
 			if (error instanceof HttpError) throw error;
@@ -1069,6 +1125,14 @@ export async function startDesignCanvasServer(options: DesignCanvasServerOptions
 
 	/** POST route table over raw segments after the token. */
 	function postRoute(rest: string[]): Handler | undefined {
+		if (rest.length === 4 && rest[0] === "api" && rest[1] === "designs" && rest[3] === "delete" && SLUG.test(rest[2])) {
+			return async (req, res) => {
+				const body = await readJsonObject(req);
+				const { deleted, warning } = await deleteBranch(designRoot, rest[2], body.expected);
+				reply(res, 200, { deleted, warning });
+				broadcast(`event: deleted\ndata: ${JSON.stringify({ deleted })}\n\n`);
+			};
+		}
 		if (rest.length === 4 && rest[0] === "api" && rest[1] === "designs" && rest[3] === "references" && SLUG.test(rest[2])) {
 			return (req, res) => updateReference(req, res, rest[2]);
 		}

@@ -13,10 +13,6 @@
 <body>
 	<header id="gd-toolbar" class="gd-bar" role="toolbar" aria-label="Design canvas controls">
 		<h1 class="gd-title" id="gd-title">OpenCode Design</h1>
-		<label class="gd-field" id="gd-design-field">
-			<span class="gd-visually-hidden">Design</span>
-			<select id="gd-design" aria-label="Design"></select>
-		</label>
 		<button type="button" id="gd-add-reference" disabled>+ Add reference</button>
 		<div class="gd-group" role="group" aria-label="Zoom">
 			<button type="button" id="gd-zoom-out" aria-label="Zoom out">&minus;</button>
@@ -45,6 +41,7 @@
 		<button type="button" id="gd-clear-selection" disabled>Clear selection</button>
 		<button type="button" id="gd-select-areas">Select areas</button>
 		<button type="button" id="gd-review-scope">Review areas (0)</button>
+		<button type="button" id="gd-designs-toggle" class="gd-toggle" aria-pressed="false" aria-controls="gd-designs">Designs</button>
 		<button type="button" id="gd-panel-toggle" class="gd-toggle" aria-pressed="true" aria-controls="gd-panel">Comments</button>
 		<button type="button" id="gd-pins-toggle" class="gd-toggle" aria-pressed="true">Show pins</button>
 		<p id="gd-status" class="gd-status" role="status" aria-live="polite"></p>
@@ -63,6 +60,14 @@
 			<p id="gd-empty" class="gd-empty" hidden></p>
 			<button type="button" id="gd-back" class="gd-back" aria-keyshortcuts="Shift+Escape" title="Back to canvas (Shift+Esc)" hidden>Back to canvas</button>
 		</main>
+		<aside id="gd-designs" class="gd-panel" aria-labelledby="gd-designs-title" hidden>
+			<h2 id="gd-designs-title" class="gd-panel-title">Designs</h2>
+			<nav aria-label="Designs">
+				<button type="button" id="gd-system-link" class="gd-design-link" hidden>Design System</button>
+				<ul id="gd-design-tree"></ul>
+				<p id="gd-no-designs" class="gd-panel-empty" hidden>No designs yet.</p>
+			</nav>
+		</aside>
 		<aside id="gd-panel" class="gd-panel" aria-labelledby="gd-panel-title">
 			<h2 id="gd-panel-title" class="gd-panel-title">Comments</h2>
 			<label for="gd-feedback-scope">Feedback scope</label>
@@ -117,6 +122,16 @@
 			<button type="button" id="gd-scope-refresh">Refresh progress</button>
 			<ol id="gd-scope-history"></ol>
 		</form>
+	</dialog>
+	<dialog id="gd-delete-dialog" class="gd-discard-dialog" aria-labelledby="gd-delete-title" aria-describedby="gd-delete-description" hidden>
+		<h2 id="gd-delete-title">Delete designs?</h2>
+		<p id="gd-delete-description">Permanently remove these folders, including all proposals, assets, feedback and handoffs. This cannot be undone. Application code and the shared design system will stay untouched.</p>
+		<ul id="gd-delete-list"></ul>
+		<p id="gd-delete-message" role="status"></p>
+		<div class="gd-popover-actions">
+			<button type="button" id="gd-delete-cancel">Cancel</button>
+			<button type="button" id="gd-delete-confirm">Delete</button>
+		</div>
 	</dialog>
 	<dialog id="gd-discard-dialog" class="gd-discard-dialog" aria-labelledby="gd-discard-title" aria-describedby="gd-discard-description" hidden>
 		<h2 id="gd-discard-title">Discard proposal?</h2>

@@ -46,11 +46,7 @@ function validRecord(value: unknown): value is DesignPageRequest {
     && (r.mode === "merge" ? r.count === 1 : Number.isInteger(r.count) && r.count >= (r.mode === "variations" ? 1 : 3) && r.count <= 12);
 }
 
-/** New records only. The request and reserved child identity survive ambiguous admission. */
-export async function sendDesignPage(root: string, input: PageRequestInput, deliver: (request: DesignPageRequest) => Promise<unknown>, validate?: () => Promise<void>): Promise<DesignPageRequest> {
-  const candidate = { ...input, slug: reservedSlug(input.id), sent: false };
-  if (!validRecord(candidate) || candidate.slug === input.parent.slug) throw new Error("Invalid generation request");
-  const directory = await realpath(root);
+export async function withPageHistory<T>(directory: string, run: (requests: DesignPageRequest[], save: () => Promise<void>) => Promise<T>): Promise<T> {
   return serializeDesignWrite(join(directory, ".page-request-delivery"), async () => {
     const target = await locateRootFile(directory, FILE);
     const raw = await readDesignFile(target.path, HISTORY_BYTES, () => new Error("Page request history is too large"));
@@ -59,23 +55,32 @@ export async function sendDesignPage(root: string, input: PageRequestInput, deli
       document = raw === undefined ? { version: 1, requests: [] } : JSON.parse(raw);
       if (document.version !== 1 || !Array.isArray(document.requests) || document.requests.length > 500 || document.requests.some((r) => !validRecord(r)) || new Set(document.requests.map((r) => r.id)).size !== document.requests.length) throw new Error();
     } catch { throw new Error("Invalid page-requests.json; repair it explicitly, never overwrite it"); }
-    let request = document.requests.find((r) => r.id === input.id);
-    if (request && JSON.stringify([request.parent, request.brief, request.count, request.mode, request.sources]) !== JSON.stringify([input.parent, input.brief, input.count, input.mode, input.sources])) throw new PageRequestConflict();
-    if (request?.sent) return request;
-    await validate?.();
-    const save = () => {
+    return run(document.requests, async () => {
       const content = JSON.stringify(document, null, 2) + "\n";
       if (Buffer.byteLength(content) > HISTORY_BYTES) throw new Error("Page request history is full");
       return replaceDesignFile(target.dir, target.path, FILE, content);
-    };
+    });
+  });
+}
+
+/** New records only. The request and reserved child identity survive ambiguous admission. */
+export async function sendDesignPage(root: string, input: PageRequestInput, deliver: (request: DesignPageRequest) => Promise<unknown>, validate?: () => Promise<void>): Promise<DesignPageRequest> {
+  const candidate = { ...input, slug: reservedSlug(input.id), sent: false };
+  if (!validRecord(candidate) || candidate.slug === input.parent.slug) throw new Error("Invalid generation request");
+  const directory = await realpath(root);
+  return withPageHistory(directory, async (requests, save) => {
+    let request = requests.find((r) => r.id === input.id);
+    if (request && JSON.stringify([request.parent, request.brief, request.count, request.mode, request.sources]) !== JSON.stringify([input.parent, input.brief, input.count, input.mode, input.sources])) throw new PageRequestConflict();
+    if (request?.sent) return request;
+    await validate?.();
     if (!request) {
-      if (document.requests.length >= 500) throw new Error("Page request history is full");
+      if (requests.length >= 500) throw new Error("Page request history is full");
       const slug = candidate.slug;
-      if (document.requests.some(r => reservedSlug(r.id) === slug)) throw new PageRequestConflict();
+      if (requests.some(r => reservedSlug(r.id) === slug)) throw new PageRequestConflict();
       // Exclusive mkdir never adopts or overwrites an unrelated design or symlink.
       await mkdir(join(directory, slug));
       request = { ...input, slug, sent: false };
-      document.requests.push(request);
+      requests.push(request);
       try { await save(); }
       catch (error) {
         await rmdir(join(directory, slug)).catch(() => {});
