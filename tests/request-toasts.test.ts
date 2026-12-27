@@ -68,7 +68,7 @@ test("toast stack clips slide-in horizontal overflow but still scrolls queued re
 	assert.match(stack, /overflow-y:\s*auto/);
 });
 
-test("pending questions pause the working card until answered, even after dismissing the reminder", async () => {
+test("a dismissed question toast stays closed until a new question or request phase", async () => {
 	const h = setup();
 	const working = request("a", "working");
 	const waiting = { ...working, pendingFormIDs: ["one"] };
@@ -80,16 +80,56 @@ test("pending questions pause the working card until answered, even after dismis
 	assert.equal(track.hidden, true);
 	assert.equal(h.timers.size, 0);
 	card.children[2].onclick!();
+	assert.equal(h.container.children.length, 0);
 	await h.load(2, [waiting]);
-	assert.equal(body.hidden, true);
+	assert.equal(h.container.children.length, 0);
 	await h.load(3, [{ ...working, pendingFormIDs: ["two"] }]);
-	assert.equal(body.hidden, false);
+	const [nextCard] = h.container.children;
+	assert.equal(title(nextCard), "Waiting for your input");
 	await h.load(4, [working]);
 	assert.equal(h.container.children.length, 1);
-	assert.equal(title(card), "Working");
-	assert.equal(body.textContent, working.body);
-	assert.equal(track.hidden, false);
-	assert.equal(card.children[2].hidden, true);
+	assert.equal(title(nextCard), "Working");
+	assert.equal(nextCard.children[1].children[1].textContent, working.body);
+	assert.equal(nextCard.children[1].children[2].hidden, false);
+});
+
+test("a queued toast disappears if newer snapshots no longer contain its request", async () => {
+	const h = setup();
+	const active = request("a", "working");
+	await h.load(1, [active, request("b", "queued")]);
+	const [card] = h.container.children;
+	await h.load(2, [active]);
+	assert.deepEqual(h.container.children, [card]);
+});
+
+test("every request phase can be dismissed without preventing later request updates", async () => {
+	const h = setup();
+	let revision = 0;
+	for (const status of ["queued", "working", "completed", "failed", "cancelled"]) {
+		const current = request("a", status);
+		await h.load(++revision, [current]);
+		const [card] = h.container.children;
+		assert.equal(card.children[2].textContent, "×");
+		card.children[2].onclick!();
+		await h.load(++revision, [current]);
+		assert.equal(h.container.children.length, 0);
+		assert.equal(h.timers.size, 0);
+	}
+	assert.equal(h.refreshes, 1);
+});
+
+test("dismissing a completion while designs are refreshing keeps it closed", async () => {
+	const h = setup();
+	await h.load(1, [request("a", "queued")]);
+	let finish!: () => void;
+	h.setRefresh(() => new Promise(resolve => { finish = resolve; }));
+	const loading = h.load(2, [request("a", "completed")]);
+	await new Promise(resolve => setImmediate(resolve));
+	h.container.children[0].children[2].onclick!();
+	finish();
+	await loading;
+	assert.equal(h.container.children.length, 0);
+	assert.equal(h.timers.size, 0);
 });
 
 test("quiet stack hides review/history and preserves individual cards through queue pickup", async () => {

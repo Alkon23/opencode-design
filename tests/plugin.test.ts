@@ -389,6 +389,21 @@ test("canvas status follows native pickup/completion, not prompt admission or co
   assert.equal(file.requests.length, 2);
 });
 
+test("execution completion reconciles missed pickups without completing undelivered feedback", async t => {
+  const h = await host(t);
+  await open(h);
+  const store = createDesignStatusStore(join(h.dirs.a, ".design"));
+  for (const id of ["missed", "picked-up", "pending"]) await store.queue("ses_a", id, "Feedback");
+  h.messages.push({ id: "missed", type: "user" }, { id: "picked-up", type: "user" }, { id: "end", type: "idle", outcome: "failed" });
+  await h.emit("session.inbox.delivered", "ses_a", { inboxID: "picked-up" });
+  await h.emit("session.execution.failed", "ses_a");
+  const statuses = Object.fromEntries((await store.read()).requests.map(r => [r.id, r.status]));
+  assert.deepEqual(statuses, { missed: "completed", "picked-up": "failed", pending: "queued" });
+  h.messages.push({ id: "pending", type: "user" }, { id: "next-end", type: "idle", outcome: "succeeded" });
+  await h.emit("session.execution.succeeded", "ses_a");
+  assert.equal((await store.read()).requests.find(r => r.id === "pending")!.status, "completed");
+});
+
 test("only active feedback in the originating session waits for outstanding questions", async t => {
   const h = await host(t);
   const url = await open(h);

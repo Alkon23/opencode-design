@@ -1,9 +1,10 @@
 // File-backed request notifications. The host owns status; the browser owns only
-// presentation and the one-second completion dismissal, never agent state.
+// presentation and dismissal, never agent state.
 "use strict";
 window.createDesignRequestToasts = function ({ container, read, refresh, reportError }) {
 	const cards = new Map();
 	const seen = new Map();
+	const dismissed = new Map();
 	let revision = -1;
 	let initialized = false;
 	let loading = Promise.resolve();
@@ -13,8 +14,23 @@ window.createDesignRequestToasts = function ({ container, read, refresh, reportE
 		return element.animate?.(keyframes, { duration, easing: "ease-out" }) ?? null;
 	}
 
+	function removeCard(id) {
+		const card = cards.get(id);
+		if (!card) return;
+		clearTimeout(card.timer);
+		card.exit?.cancel();
+		card.element.remove();
+		cards.delete(id);
+	}
+
 	function render(request, status = request.status) {
-		let card = cards.get(request.id);
+		const { id } = request;
+		// A new phase (or a new question) can notify the user again.
+		const formID = request.status === "working" ? request.pendingFormIDs?.at(-1) : undefined;
+		const phase = formID ? `waiting:${formID}` : request.status;
+		if (dismissed.get(id) === phase) return;
+		dismissed.delete(id);
+		let card = cards.get(id);
 		if (!card) {
 			const element = document.createElement("div");
 			element.className = "gd-request-toast";
@@ -29,10 +45,10 @@ window.createDesignRequestToasts = function ({ container, read, refresh, reportE
 			dismiss.type = "button";
 			dismiss.className = "gd-request-dismiss";
 			dismiss.textContent = "×";
-			dismiss.setAttribute("aria-label", "Dismiss question reminder");
+			dismiss.setAttribute("aria-label", "Dismiss notification");
 			dismiss.onclick = () => {
-				card.dismissed = card.formID;
-				body.hidden = dismiss.hidden = true;
+				dismissed.set(id, card.phase);
+				removeCard(id);
 			};
 			const track = document.createElement("div");
 			track.className = "gd-request-track";
@@ -41,20 +57,15 @@ window.createDesignRequestToasts = function ({ container, read, refresh, reportE
 			content.append(title, body, track);
 			element.append(icon, content, dismiss);
 			container.append(element);
-			card = { element, icon, title, body, track, dismiss, timer: null, exit: null };
-			cards.set(request.id, card);
+			card = { element, icon, title, body, track, timer: null, exit: null };
+			cards.set(id, card);
 			animate(element, [{ transform: "translateX(32px)", opacity: 0 }, { transform: "translateX(0)", opacity: 1 }], 220);
 		}
 		clearTimeout(card.timer);
 		card.exit?.cancel();
 		card.exit = null;
-		// Waiting is still active work; only the host can complete the request.
-		const formID = status === "working" && request.pendingFormIDs?.at(-1);
-		if (formID && formID === card.formID) return card;
-		if (formID !== card.formID) card.dismissed = null;
-		card.formID = formID;
-		card.dismiss.hidden = !formID || card.dismissed === formID;
-		card.body.hidden = Boolean(formID && card.dismissed === formID);
+		if (formID && phase === card.phase) return card;
+		card.phase = phase;
 		if (formID) status = "waiting";
 		card.element.className = `gd-request-toast gd-request-${status}`;
 		card.icon.hidden = status === "working";
@@ -71,12 +82,19 @@ window.createDesignRequestToasts = function ({ container, read, refresh, reportE
 		revision = snapshot.revision;
 		const first = !initialized;
 		initialized = true;
-		// Render queued/working items first, even if a completion needs a slow refresh.
-		for (const request of snapshot.requests) {
-			if (request && typeof request.id === "string" && typeof request.body === "string" && ["working", "queued"].includes(request.status)) render(request);
+		const requests = snapshot.requests.filter(request => request && typeof request.id === "string" && Object.hasOwn(labels, request.status) && typeof request.body === "string");
+		const ids = new Set(requests.map(request => request.id));
+		for (const id of seen.keys()) {
+			if (ids.has(id)) continue;
+			removeCard(id);
+			seen.delete(id);
+			dismissed.delete(id);
 		}
-		for (const request of snapshot.requests) {
-			if (!request || typeof request.id !== "string" || !labels[request.status] || typeof request.body !== "string") continue;
+		// Render queued/working items first, even if a completion needs a slow refresh.
+		for (const request of requests) {
+			if (["working", "queued"].includes(request.status)) render(request);
+		}
+		for (const request of requests) {
 			const previous = seen.get(request.id);
 			seen.set(request.id, request.status);
 			if (request.status === "working" || request.status === "queued") {
@@ -96,13 +114,14 @@ window.createDesignRequestToasts = function ({ container, read, refresh, reportE
 				}
 			}
 			const card = render(request);
+			if (!card) continue;
 			card.timer = setTimeout(() => {
 				const exit = animate(card.element, [{ transform: "translateY(0)", opacity: 1 }, { transform: "translateY(-20px)", opacity: 0 }], 180);
 				card.exit = exit;
 				const remove = () => {
-					if (card.exit !== exit) return; // A retry revived this same card.
-					card.element.remove();
-					cards.delete(request.id);
+					if (cards.get(request.id) !== card || card.exit !== exit) return;
+					card.exit = null;
+					removeCard(request.id);
 				};
 				if (exit) exit.finished.then(remove, () => {});
 				else remove();

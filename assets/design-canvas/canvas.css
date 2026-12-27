@@ -780,6 +780,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 	pointer-events: none;
 }
 .gd-request-toast {
+	position: relative;
 	pointer-events: auto;
 	display: flex;
 	align-items: center;
@@ -791,15 +792,31 @@ button:disabled { opacity: 0.5; cursor: default; }
 	box-shadow: 0 8px 32px rgba(0, 0, 0, 0.6);
 }
 .gd-request-content { flex: 1; min-width: 0; }
-.gd-request-content strong { display: block; font-size: 14px; font-weight: 600; }
+.gd-request-content strong { display: block; padding-right: 20px; font-size: 14px; font-weight: 600; }
 .gd-request-content small { display: block; margin-top: 4px; color: var(--gd-muted); font-size: 12px; overflow-wrap: anywhere; }
 .gd-request-icon { display: grid; place-items: center; flex: none; width: 17px; height: 17px; color: var(--gd-muted); }
 .gd-request-icon[hidden] { display: none; }
 .gd-request-completed .gd-request-icon { color: var(--gd-success); }
 .gd-request-waiting { border-color: #dca642; }
 .gd-request-waiting .gd-request-icon { color: #dca642; font-weight: 700; }
-.gd-request-dismiss { background: transparent; border: 0; color: var(--gd-muted); cursor: pointer; font-size: 18px; }
-.gd-request-content small[hidden], .gd-request-dismiss[hidden] { display: none; }
+.gd-request-dismiss {
+	position: absolute;
+	top: 8px;
+	right: 8px;
+	width: 24px;
+	height: 24px;
+	padding: 0;
+	background: transparent;
+	border: 0;
+	color: var(--gd-muted);
+	cursor: pointer;
+	font-size: 18px;
+	line-height: 1;
+	opacity: 0;
+	pointer-events: none;
+}
+.gd-request-toast:hover .gd-request-dismiss, .gd-request-dismiss:focus-visible { opacity: 1; pointer-events: auto; }
+.gd-request-dismiss:hover { color: var(--gd-accent); }
 .gd-request-failed .gd-request-icon, .gd-request-cancelled .gd-request-icon { color: var(--gd-danger); }
 .gd-request-track { height: 3px; margin-top: 14px; border-radius: 6px; background: var(--gd-border); overflow: hidden; }
 .gd-request-track[hidden] { display: none; }

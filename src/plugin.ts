@@ -287,29 +287,37 @@ export async function setupDesign(ctx: Context, deps: DesignPluginDeps = {}): Pr
     return entry;
   }
 
-  async function recoverStatus(sessionID: SessionID, directory: string) {
+  async function recoverStatus(sessionID: SessionID, directory: string, queuedOnly = false) {
     const store = createDesignStatusStore(join(directory, ".design"));
     const doc = await store.read();
-    const requests = doc.requests.filter(r => r.sessionID === sessionID && ["queued", "working"].includes(r.status));
+    const sessionRequests = doc.requests.filter(r => r.sessionID === sessionID);
+    const requests = sessionRequests.filter(r => r.status === "queued" || !queuedOnly && r.status === "working");
     if (!requests.length) return;
     tracked.set(sessionID, directory);
     const messages = await ctx.session.context({ sessionID });
-    const changes = requests.map(request => {
-      const index = messages.findIndex(message => message.id === request.id);
+    const requestIDs = new Set(sessionRequests.map(r => r.id));
+    const changes: Array<{ id: string; status: RequestStatus; body: string }> = [];
+    for (const request of requests) {
+      const { id } = request;
+      const index = messages.findIndex(message => message.id === id);
       // The plugin context intentionally does not expose inbox.list. Absence
       // from the transcript is not evidence that a queued item was cancelled.
-      if (index < 0) return { id: request.id, status: request.status === "queued" ? "queued" as const : "cancelled" as const, body: request.status === "queued" ? request.body : "Request status is unavailable after session recovery." };
-      const after = messages.slice(index + 1);
-      const idle = after.find(message => message.type === "idle" || requests.some(r => r.id === message.id));
-      if (idle?.type === "idle") {
-        const status: RequestStatus = idle.outcome === "succeeded" ? "completed" : idle.outcome === "failed" ? "failed" : "cancelled";
-        return { id: request.id, status, body: status === "completed" ? "Updated designs are ready." : "The previous agent execution ended without completing this request." };
+      if (index < 0) {
+        if (request.status === "working") changes.push({ id, status: "cancelled", body: "Request status is unavailable after session recovery." });
+        continue;
       }
-      // A later canvas queue item was picked up at an idle boundary.
-      if (after.some(message => requests.some(r => r.id === message.id))) return { id: request.id, status: "completed" as RequestStatus, body: "Updated designs are ready." };
-      return { id: request.id, status: "working" as RequestStatus, body: request.body };
-    });
-    await store.reconcile(sessionID, doc.revision, changes);
+      const boundary = messages.slice(index + 1).find(message => message.type === "idle" || requestIDs.has(message.id));
+      if (boundary?.type === "idle") {
+        const status = boundary.outcome === "succeeded" ? "completed" : boundary.outcome === "failed" ? "failed" : "cancelled";
+        changes.push({ id, status, body: status === "completed" ? "Updated designs are ready." : "The previous agent execution ended without completing this request." });
+      } else if (boundary) {
+        // A later canvas queue item was picked up at an idle boundary.
+        changes.push({ id, status: "completed", body: "Updated designs are ready." });
+      } else if (!queuedOnly) {
+        changes.push({ id, status: "working", body: request.body });
+      }
+    }
+    if (changes.length) await store.reconcile(sessionID, doc.revision, changes);
   }
 
   await ctx.skill.transform((editor) => editor.add({
@@ -459,14 +467,19 @@ export async function setupDesign(ctx: Context, deps: DesignPluginDeps = {}): Pr
           await status?.finish(sessionID, "cancelled", "The originating session moved or closed.", true);
           tracked.delete(sessionID);
           await exclusive(sessionID, () => stop(sessionID));
-        } else if (status) {
+        } else if (status && directory) {
           if (event.type === "form.created") await status.question(sessionID, event.data.form.id, true);
           else if (event.type === "form.replied" || event.type === "form.cancelled") await status.question(sessionID, event.data.id, false);
           else if (event.type === "session.inbox.delivered") await status.pickup(sessionID, event.data.inboxID);
           else if (event.type === "session.inbox.cancelled") await status.cancel(sessionID, event.data.inboxID);
-          else if (event.type === "session.execution.succeeded") await status.finish(sessionID, "completed", "Updated designs are ready.");
-          else if (event.type === "session.execution.failed") await status.finish(sessionID, "failed", "The agent could not complete this request.");
-          else if (event.type === "session.execution.interrupted") await status.finish(sessionID, "cancelled", "The agent was interrupted.");
+          else if (event.type === "session.execution.succeeded" || event.type === "session.execution.failed" || event.type === "session.execution.interrupted") {
+            if (event.type === "session.execution.succeeded") await status.finish(sessionID, "completed", "Updated designs are ready.");
+            else if (event.type === "session.execution.failed") await status.finish(sessionID, "failed", "The agent could not complete this request.");
+            else await status.finish(sessionID, "cancelled", "The agent was interrupted.");
+            // If pickup was missed, use the durable transcript to distinguish a
+            // finished request from prompts that are still in the inbox.
+            await recoverStatus(sessionID, directory, true);
+          }
           else if (event.type === "session.tool.called") await status.progress(sessionID, "The agent is updating your designs…");
         }
       } catch (error) { console.error("[opencode-design] request status update failed", error); }
