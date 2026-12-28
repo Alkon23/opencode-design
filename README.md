@@ -265,7 +265,7 @@ design without writing files; switch to an editing agent to generate proposals.
 - Distinct, self-contained HTML proposals with titles and tradeoffs.
 - Design-system extraction, source detection, and stale-token warnings.
 - Side-by-side artboards, pan/zoom, focus mode, and live reload. While focused,
-  use **← / →** to cycle through proposals for the same page and **Shift+Esc**
+  use **← / →** to cycle through proposals for the same page and **Esc**
   to return to the canvas.
 - Element-linked comment pins, open/resolved history, and explicit batch submission with **Send feedback**.
 - Attached/pasted/dropped screenshots (PNG, JPEG, WebP, GIF; up to 5 MB each).

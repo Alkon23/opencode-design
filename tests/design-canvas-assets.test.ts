@@ -652,7 +652,7 @@ test("a click on an artboard's shield fits the desktop viewport and only that ar
 	assert.equal(second.shield!.hidden, false);
 	assert.equal(second.wrapper.inert, true, "the other artboards are inert");
 	assert.equal(canvas.document.activeElement, first.frame, "keyboard focus moves into the artboard");
-	assert.equal(canvas.navMode.textContent, "Using: First · ← 1/2 → · Shift+Esc to exit");
+	assert.equal(canvas.navMode.textContent, "Using: First · ← 1/2 → · Esc to exit");
 	assert.deepEqual(first.frame.contentWindow!.posted.at(-1), { type: "gd:focus", enabled: true, navigate: true });
 
 	// Canvas pan and zoom are off while focused.
@@ -748,7 +748,7 @@ test("focused arrows cycle within the page, reject stale messages and preserve t
 	}
 });
 
-test("the Back to canvas button and Shift+Esc in the canvas both leave focus mode", async () => {
+test("the Back to canvas button, Esc and Shift+Esc leave focus mode", async () => {
 	const canvas = await loadCanvas();
 	const [first] = canvas.boards;
 	const back = canvas.document.getElementById("gd-back");
@@ -763,7 +763,11 @@ test("the Back to canvas button and Shift+Esc in the canvas both leave focus mod
 	const keydown = canvas.document.listeners.get("keydown") ?? [];
 	const plain: any = { key: "Escape", shiftKey: false, target: back, defaultPrevented: false, preventDefault() { plain.defaultPrevented = true; } };
 	keydown.forEach((listener) => listener(plain));
-	assert.match(canvas.navMode.textContent, /^Using:/, "plain Esc does not leave focus mode");
+	assert.equal(canvas.navMode.textContent, "Navigating");
+	assert.equal(plain.defaultPrevented, true);
+	assert.equal(canvas.document.activeElement, canvas.viewport);
+
+	click(first.shield!, 200, 200);
 	const chord: any = { key: "Escape", shiftKey: true, target: back, defaultPrevented: false, preventDefault() { chord.defaultPrevented = true; } };
 	keydown.forEach((listener) => listener(chord));
 	assert.equal(canvas.navMode.textContent, "Navigating");
@@ -1319,16 +1323,26 @@ test("only unused plain arrows leave a focused proposal via the inspector", () =
 	assert.deepEqual(inspector.posted, [{ type: "gd:step-proposal", direction: 1 }, { type: "gd:step-proposal", direction: -1 }]);
 });
 
-test("the inspector posts gd:exit-focus on Shift+Esc and keeps plain Esc for the design", () => {
+test("the inspector forwards Esc in focus mode and Shift+Esc in Compare", () => {
 	const inspector = loadInspector();
-	const plain = inspector.fire("keydown", { key: "Escape", shiftKey: false });
+	const pressEsc = (shiftKey = false) => inspector.fire("keydown", { key: "Escape", shiftKey });
+	assert.equal(pressEsc().defaultPrevented, false);
 	assert.deepEqual(inspector.posted, []);
-	assert.equal(plain.defaultPrevented, false);
-	const chord = inspector.fire("keydown", { key: "Escape", shiftKey: true });
+
+	inspector.fromParent({ type: "gd:focus", enabled: true });
+	assert.equal(pressEsc().defaultPrevented, true);
 	assert.deepEqual(inspector.posted, [{ type: "gd:exit-focus" }]);
-	assert.equal(chord.defaultPrevented, true);
-	inspector.fire("keydown", { key: "Enter", shiftKey: true });
+	inspector.fromParent({ type: "gd:focus", enabled: false });
+	assert.equal(pressEsc().defaultPrevented, false);
 	assert.equal(inspector.posted.length, 1);
+
+	inspector.fromParent({ type: "gd:focus", enabled: true, escapeExitsFocus: false });
+	assert.equal(pressEsc().defaultPrevented, false);
+	assert.equal(inspector.posted.length, 1);
+	assert.equal(pressEsc(true).defaultPrevented, true);
+	assert.deepEqual(inspector.posted.at(-1), { type: "gd:exit-focus" });
+	inspector.fire("keydown", { key: "Enter", shiftKey: true });
+	assert.equal(inspector.posted.length, 2);
 });
 
 test("the inspector picks the element under a routed point only in comment mode", () => {
@@ -1559,6 +1573,8 @@ test("Compare shows the artboard and the sandboxed app side by side at the artbo
 	const [artboard, preview] = frames;
 	assert.equal(artboard.getAttribute("sandbox"), "allow-scripts", "the artboard stays sandboxed as on the canvas");
 	assert.equal(artboard.src, "/t/files/alpha/01-a.html");
+	artboard.dispatch("load");
+	assert.deepEqual(artboard.contentWindow!.posted.at(-1), { type: "gd:focus", enabled: true, escapeExitsFocus: false });
 	assert.equal(preview.getAttribute("sandbox"), "allow-scripts allow-same-origin allow-forms allow-popups");
 	assert.equal(preview.getAttribute("referrerpolicy"), "no-referrer");
 	assert.equal(preview.src, "http://localhost:5173/login");

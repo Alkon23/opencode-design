@@ -4,7 +4,7 @@
 // It also reports where each commented element is, so the canvas can pin it.
 // In navigation mode the canvas covers the artboard with a shield and routes
 // comment-mode hovers and clicks here as points; in focus mode the artboard
-// owns the wheel and the keyboard, and Shift+Esc asks the canvas to leave.
+// owns the wheel and the keyboard, and Esc asks the canvas to leave focus mode.
 (() => {
 	"use strict";
 
@@ -17,6 +17,7 @@
 	let enabled = false;
 	let focused = false;
 	let navigate = false;
+	let escapeExitsFocus = false;
 	let pins = [];
 	let reportQueued = false;
 	let hovered = null;
@@ -197,6 +198,7 @@
 		else if (event.data.type === "gd:focus") {
 			focused = event.data.enabled === true;
 			navigate = focused && event.data.navigate === true;
+			escapeExitsFocus = focused && event.data.escapeExitsFocus !== false;
 		} else if (event.data.type === "gd:validate-scope") {
 			const areas = event.data.areas;
 			let valid = event.data.revision === revision && Array.isArray(areas) && areas.length > 0 && areas.length <= 10;
@@ -272,11 +274,10 @@
 		post({ type: "gd:step-proposal", direction: event.key === "ArrowLeft" ? -1 : 1 });
 	});
 
-	// Shift+Esc is reserved for leaving focus mode, even while typing; plain Esc stays with the design.
-	// The canvas accepts the request only from the focused artboard.
+	// Esc leaves focus mode. Compare reserves Shift+Esc so plain Esc stays with the design.
 	window.addEventListener("keydown", (event) => {
 		if (event.key !== "Escape") return;
-		if (event.shiftKey) {
+		if (event.shiftKey || escapeExitsFocus) {
 			event.preventDefault();
 			event.stopImmediatePropagation();
 			post({ type: "gd:exit-focus" });

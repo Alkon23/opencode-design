@@ -7,7 +7,7 @@
 // Navigation mode (the default) covers every artboard with a shield, so the wheel,
 // drags and clicks always reach the canvas; a click on a shield enters focus mode,
 // which shows that artboard at 100% and lets it own the pointer and the keyboard
-// until "Back to canvas" or Shift+Esc restores the previous view.
+// until "Back to canvas" or Esc restores the previous view.
 // Handoffs (.design/<slug>/handoffs.json) show live on each artboard's header: the
 // handoff state, the chosen artboard and its alternatives, and, once implemented
 // with a loopback previewUrl, a Compare view of the artboard next to the running app.
@@ -485,7 +485,7 @@
 		els.back.hidden = !focused;
 		const proposals = focusedProposals();
 		const hint = proposals.length > 1 ? ` · ← ${proposals.indexOf(focused) + 1}/${proposals.length} →` : "";
-		els.navMode.textContent = focused ? `Using: ${focused.artboard.title}${hint} · Shift+Esc to exit` : "Navigating";
+		els.navMode.textContent = focused ? `Using: ${focused.artboard.title}${hint} · Esc to exit` : "Navigating";
 		els.navMode.classList.toggle("gd-using", Boolean(focused));
 		if (mergeDraft) updateMergePicker();
 	}
@@ -1251,7 +1251,7 @@
 		const artboardFrame = compareFrame(width, height, `${title} artboard`);
 		artboardFrame.setAttribute("sandbox", "allow-scripts");
 		// Like focus mode: the artboard owns its scroll, and Shift+Esc inside it asks to leave.
-		artboardFrame.addEventListener("load", () => artboardFrame.contentWindow?.postMessage({ type: "gd:focus", enabled: true }, "*"));
+		artboardFrame.addEventListener("load", () => artboardFrame.contentWindow?.postMessage({ type: "gd:focus", enabled: true, escapeExitsFocus: false }, "*"));
 		artboardFrame.src = boardUrl(board);
 		const app = compareFrame(width, height, `Running app at ${preview}`);
 		app.setAttribute("sandbox", PREVIEW_SANDBOX);
@@ -2659,16 +2659,13 @@
 			return;
 		}
 		if (event.defaultPrevented || event.key !== "Escape") return;
-		if (event.shiftKey) {
-			if (state.compare) {
-				event.preventDefault();
-				exitCompare(true);
-				return;
-			}
-			if (!state.focus) return;
+		if (state.compare && event.shiftKey) {
+			event.preventDefault();
+			exitCompare(true);
+		} else if (state.focus) {
 			event.preventDefault();
 			exitFocus();
-		} else if (state.commenting && els.popover.hidden && event.target === document.body) setCommenting(false);
+		} else if (!event.shiftKey && state.commenting && els.popover.hidden && event.target === document.body) setCommenting(false);
 	});
 
 	els.form.addEventListener("submit", async (event) => {
