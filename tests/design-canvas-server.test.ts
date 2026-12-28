@@ -136,7 +136,9 @@ test("branch deletion checks the confirmed subtree and prunes only its files and
 
 test("branch deletion refuses redirected designs and cyclic ancestry", async t => {
 	const { port, base, root } = await start(t);
-	trySymlink(join(root, "beta"), join(root, "alias"));
+	// A Windows junction can preserve different drive-letter casing in its target.
+	const target = join(root, "beta");
+	trySymlink(process.platform === "win32" ? target.replace(/^[A-Z]:/i, drive => drive.toLowerCase()) : target, join(root, "alias"));
 	for (const [slug, parent] of [["one", "two"], ["two", "one"]]) {
 		mkdirSync(join(root, slug));
 		writeFileSync(join(root, slug, "design.json"), JSON.stringify({
@@ -150,7 +152,7 @@ test("branch deletion refuses redirected designs and cyclic ancestry", async t =
 		const result = await rawRequest(port, `${base}api/designs/${slug}/delete`, {
 			method: "POST", headers: { Origin: `http://127.0.0.1:${port}`, "Content-Type": "application/json" }, body: JSON.stringify({ expected }),
 		});
-		assert.equal(result.status, 409);
+		assert.equal(result.status, 409, `${slug}: ${result.body}`);
 	}
 	for (const slug of ["one", "two", "beta"]) assert.ok(existsSync(join(root, slug, "design.json")));
 });

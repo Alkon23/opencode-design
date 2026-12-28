@@ -409,7 +409,8 @@ export function listDesignEntries(designRoot: string): DesignListing[] {
 	let root: string;
 	let entries;
 	try {
-		root = realpathSync(designRoot);
+		// Match the canonical paths used by branch deletion, including Windows junction targets.
+		root = realpathSync.native(designRoot);
 		entries = readdirSync(root, { withFileTypes: true });
 	} catch (error) {
 		if (isMissing(error)) return [];
@@ -421,9 +422,9 @@ export function listDesignEntries(designRoot: string): DesignListing[] {
 		let path: string;
 		let info;
 		try {
-			const design = realpathSync(join(root, entry.name));
+			const design = realpathSync.native(join(root, entry.name));
 			if (!within(root, design) || design === root) continue;
-			path = realpathSync(join(design, "design.json"));
+			path = realpathSync.native(join(design, "design.json"));
 			if (!within(design, path)) continue;
 			info = statSync(path);
 		} catch (error) {
