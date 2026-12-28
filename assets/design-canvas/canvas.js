@@ -590,7 +590,6 @@
 				toggle.className = "gd-design-expand";
 				const update = () => {
 					nested.hidden = state.treeCollapsed.has(slug);
-					toggle.textContent = nested.hidden ? "›" : "⌄";
 					toggle.setAttribute("aria-expanded", String(!nested.hidden));
 					toggle.setAttribute("aria-label", `${nested.hidden ? "Expand" : "Collapse"} ${title}`);
 				};

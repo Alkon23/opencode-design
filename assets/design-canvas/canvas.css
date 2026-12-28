@@ -500,7 +500,21 @@ button:disabled { opacity: 0.5; cursor: default; }
 .gd-design-link { flex: 1; text-align: left; padding: 6px 8px; white-space: normal; overflow-wrap: anywhere; }
 .gd-design-link[aria-current="page"] { color: var(--gd-accent-hover); background: #e7b83d1a; font-weight: 600; }
 #gd-system-link { width: 100%; margin-bottom: 6px; }
-.gd-design-expand { padding: 0; color: var(--gd-muted); font-size: 19px; }
+.gd-design-expand {
+	display: grid;
+	place-items: center;
+	flex: 0 0 32px;
+	padding: 0;
+	color: var(--gd-muted);
+}
+.gd-design-expand::before {
+	content: "";
+	width: 16px;
+	height: 16px;
+	background: currentColor;
+	mask: url("data:image/svg+xml,%3Csvg xmlns='http:%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m9 6 6 6-6 6'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+.gd-design-expand[aria-expanded="true"]::before { transform: rotate(90deg); }
 @media (hover: hover) {
 	.gd-design-row:not(:hover):not(:focus-within) .gd-delete-reference { opacity: 0; }
 }
